@@ -971,6 +971,51 @@ def trail_struct(cur, d, P, snap):
     cands = [p for p, _ in snap.get("resists", []) if P < p < cur["stop"]-0.2*A0]
     return (min(cands)+0.2*A0) if cands else None
 
+# ===================== 波段方向失效影子（2026-11-29） =====================
+# 对称规则：多头在4h EMA20<EMA50且近24h收益<0时判方向失效；空头完全镜像。
+# 回测仅用入场前已收盘4h K线：训练/验证均不劣化，11月24-29日问题区间少亏11.69个百分点。
+# 当前仅记录“本应拦截”与realId供后续配对，绝不参与zone、闸门、仓位或真实开平仓。
+SW_TREND_SHADOW = True
+
+def sw_trend_filter_eval(h4, d):
+    if not h4 or len(h4.get("c", [])) < 60: return None
+    # Binance最后一根通常尚未收盘；无条件剔除，严禁使用未完成4h棒。
+    c = [float(x) for x in h4["c"][:-1] if np.isfinite(float(x))]
+    if len(c) < 60: return None
+    def ema_last(n):
+        e = c[0]; k = 2/(n+1)
+        for v in c[1:]: e = v*k+e*(1-k)
+        return e
+    e20, e50 = ema_last(20), ema_last(50)
+    roc6 = c[-1]/c[-7]-1
+    return {"e20": e20, "e50": e50, "roc6": roc6,
+            "blocked": d*(e20-e50) < 0 and d*roc6 < 0,
+            "barTs": h4.get("t", [0]*len(h4["c"]))[-2]}
+
+def sw_trend_shadow(sym, h4, sig, state, events, had_pos=False, real_id=None):
+    if not SW_TREND_SHADOW or had_pos: return
+    zone = "LONG" if sig["finalPos"] > 0.05 else "SHORT" if sig["finalPos"] < -0.05 else "FLAT"
+    if zone == "FLAT": return
+    d = 1 if zone == "LONG" else -1
+    f = sw_trend_filter_eval(h4, d)
+    if not f: return
+    sh = state.setdefault("sw_trendshadow", {"log": [], "mark": {}})
+    key = f'{sym}|{f["barTs"]}|{d}'
+    if sh["mark"].get(sym) == key:
+        if real_id is not None:
+            for rec in reversed(sh["log"]):
+                if rec.get("key") == key:
+                    rec["realId"] = real_id; break
+        return
+    rec = {"key": key, "t": now_ms(), "sym": sym, "dir": d, "px": sig["price"],
+           "blocked": f["blocked"], "e20": round(f["e20"], 6), "e50": round(f["e50"], 6),
+           "roc6": round(f["roc6"], 8), "realId": real_id}
+    sh["log"].append(rec); sh["log"] = sh["log"][-2000:]; sh["mark"][sym] = key
+    if f["blocked"]:
+        events.append(f'🔮波段方向影子 {sym} {"多" if d>0 else "空"}：4h EMA20/50逆势且24h动量'
+                      f'{f["roc6"]*100:+.2f}%，本应拦截（仅观察，不影响实盘）'
+                      + (f'｜实盘#{real_id}' if real_id is not None else ""))
+
 # ===================== 波段引擎（移植 tradeEngine + 2026-09-06 新增保护规则） =====================
 def trade_engine(sym, sig, state, gate, DYNC, events, snap=None):
     pos = state.setdefault("positions", {})
@@ -2180,7 +2225,13 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
         try:
             sig = compute_signal(bn[k])
             snap4 = struct_snap(bn[k].get("h4"), sig["price"])
+            had_sw_pos = bool(state.get("positions", {}).get(k))
+            sw_trade_n = len(state.get("trades", []))
             trade_engine(k, sig, state, gate, DYNC, events, snap=snap4)
+            sw_real_id = (state["trades"][-1].get("id")
+                          if len(state.get("trades", [])) > sw_trade_n else None)
+            sw_trend_shadow(k, bn[k].get("h4"), sig, state, events,
+                            had_pos=had_sw_pos, real_id=sw_real_id)
             print(f"{k} 波段: S={sig['S']:+.2f} dyn={sig['dynSW'] if sig['dynSW'] is not None else '—'} "
                   f"finalPos={sig['finalPos']:+.2f} 持仓={'有' if state['positions'].get(k) else '无'}", flush=True)
         except Exception as e:
