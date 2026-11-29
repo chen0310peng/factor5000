@@ -835,12 +835,13 @@ def new_trade_id(trades):
     return (trades[-1]["id"]+1) if trades else 1
 
 def sym_consec_stops(sym, trades, mode=None):
-    """同币种最近连续止损次数（2026-09-23 改为按模式独立计数；mode=None 时跨模式合并）"""
+    """同币种同模式最近连续“亏损止损”次数；盈利止损或任意其他出场都会打断连亏。
+    2026-11-29 修复：旧版只看 reason=触发止损，盈利止损也被误算成连亏。"""
     n = 0
     for t in reversed(trades):
         if t["sym"] != sym or t.get("pnl") is None: continue
         if mode and t.get("mode", "波段") != mode: continue
-        if t.get("reason") == "触发止损": n += 1
+        if t.get("reason") == "触发止损" and t.get("pnl") < 0: n += 1
         else: break
     return n
 
@@ -867,18 +868,27 @@ def scalp_day_stops(sym, trades):
                and t.get("reason") == "触发止损" and (t.get("exitTime") or "")[:10] == today)
 
 def sym_streak_blocked(sym, state, trades, threshold, events, hours=2, mode=""):
-    """连亏熔断：同币种同模式连续止损≥threshold → 暂停开新仓 hours 小时（只在触发时记录一次）
-    2026-09-30 修永久锁死bug：暂停到期后若连亏数没有增长（没有新止损），必须放行——
-    否则暂停期开不了仓→连亏永远断不了→每次信号来都续期→永久锁死（9-30 超短线全天零开单实证）。
-    用户规则本意：暂停N小时冷静后恢复交易；恢复后若再止损（连亏数+1）才重新暂停。"""
+    """连亏熔断：同币种同模式连续亏损止损≥threshold → 暂停开新仓 hours 小时。
+    暂停到期且连亏数未增长时放行；盈利/非止损出场打断连亏后，历史计数必须归零，
+    否则旧版 rec 永久保留历史高水位，新一轮连亏永远无法再次触发暂停。
+    2026-11-29 同时迁移 rec>n 的旧状态，避免云端历史计数继续压制新暂停。"""
     key = f"{mode}|{sym}"
     pause = state.setdefault("sym_pause", {})
     if now_ms() < pause.get(key, 0): return True
     n = sym_consec_stops(sym, trades, mode or None)
     rec = state.setdefault("sym_pause_n", {})
-    if key not in rec and pause.get(key):   # 迁移：修复前已设置的旧暂停视为已覆盖当前连亏，避免再白停一轮
+    if n < threshold:
+        # 连亏已结束或尚未达到门槛：清除旧高水位，下一轮从0重新计。
+        rec[key] = 0
+        pause[key] = 0
+        return False
+    if rec.get(key, 0) > n:
+        # 旧版在连亏打断后没有清rec；当前连亏数低于历史高水位，说明已是新一轮。
+        rec[key] = 0
+        pause[key] = 0
+    if key not in rec and pause.get(key):   # 旧暂停迁移：当前连亏已被上一轮暂停覆盖
         rec[key] = n
-    if n >= threshold and n > rec.get(key, 0):
+    if n > rec.get(key, 0):
         rec[key] = n
         pause[key] = now_ms()+hours*3600000
         events.append(f'⏸ {sym} {mode}连续{n}次止损，暂停开新仓{hours}小时（连亏保护）')
