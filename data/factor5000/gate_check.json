@@ -1,94 +1,86 @@
 {
- "generated_at": "2026-11-23 08:17",
+ "generated_at": "2026-11-30 09:02",
  "params_locked": {
   "W": 7,
   "ge": 0.9
  },
- "baseline_60d": -2.19,
- "current_params_60d": -0.72,
+ "baseline_60d": 0.71,
+ "current_params_60d": -0.99,
  "grid": [
   {
    "W": 3,
    "ge": 0.7,
-   "total": -1.98,
-   "improved": true
+   "total": 0.25,
+   "improved": false
   },
   {
    "W": 3,
    "ge": 0.9,
-   "total": -2.19,
+   "total": 0.71,
    "improved": false
   },
   {
    "W": 3,
    "ge": 1.1,
-   "total": -2.84,
+   "total": 0.71,
    "improved": false
   },
   {
    "W": 5,
    "ge": 0.7,
-   "total": -1.49,
-   "improved": true
+   "total": -0.25,
+   "improved": false
   },
   {
    "W": 5,
    "ge": 0.9,
-   "total": -0.72,
-   "improved": true
+   "total": 0.36,
+   "improved": false
   },
   {
    "W": 5,
    "ge": 1.1,
-   "total": -1.2,
-   "improved": true
+   "total": 0.52,
+   "improved": false
   },
   {
    "W": 7,
    "ge": 0.7,
-   "total": -1.7,
-   "improved": true
+   "total": -1.22,
+   "improved": false
   },
   {
    "W": 7,
    "ge": 0.9,
-   "total": -0.72,
-   "improved": true
+   "total": -0.99,
+   "improved": false
   },
   {
    "W": 7,
    "ge": 1.1,
-   "total": -0.94,
-   "improved": true
+   "total": 0.25,
+   "improved": false
   },
   {
    "W": 10,
    "ge": 0.7,
-   "total": -1.4,
-   "improved": true
+   "total": -0.91,
+   "improved": false
   },
   {
    "W": 10,
    "ge": 0.9,
-   "total": -1.1,
-   "improved": true
+   "total": -0.69,
+   "improved": false
   },
   {
    "W": 10,
    "ge": 1.1,
-   "total": -1.14,
-   "improved": true
+   "total": -0.19,
+   "improved": false
   }
  ],
  "history": [
-  {
-   "week": "2026-09-07",
-   "pool": "2026-09-07 00:45",
-   "baseline": 0.0,
-   "current_params": 0.0,
-   "current_improved": false,
-   "grid_improved": 0
-  },
   {
    "week": "2026-09-14",
    "pool": "2026-09-14 00:43",
@@ -176,6 +168,14 @@
    "current_params": -0.72,
    "current_improved": true,
    "grid_improved": 10
+  },
+  {
+   "week": "2026-11-30",
+   "pool": "2026-11-30 08:44",
+   "baseline": 0.71,
+   "current_params": -0.99,
+   "current_improved": false,
+   "grid_improved": 0
   }
  ],
  "review_needed": false,
