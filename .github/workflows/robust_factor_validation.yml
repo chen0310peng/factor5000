@@ -1,0 +1,77 @@
+name: robust factor walk-forward research
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    env:
+      ROBUST_VALIDATION: '1'
+      FACTOR_OUTPUT: data/factor5000/robust/selected_walk_forward.json
+      FACTOR_IC_OUTPUT: data/factor5000/robust/validation_all.csv
+      FACTOR_SUMMARY_OUTPUT: data/factor5000/robust/summary.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: install deps
+        run: pip install pandas numpy requests
+
+      - name: run isolated walk-forward research
+        run: python dynamic_factor_select.py --refresh
+        timeout-minutes: 180
+
+      - name: verify production files were not changed
+        run: |
+          git diff --exit-code -- live_engine.py data/factor5000/selected_top500.json data/factor5000/daily_summary.txt
+          test -f data/factor5000/robust/selected_walk_forward.json
+          python - <<'PY'
+          import json
+          p = 'data/factor5000/robust/selected_walk_forward.json'
+          j = json.load(open(p, encoding='utf-8'))
+          assert j.get('research_only') is True
+          assert j.get('production_replacement_allowed') is False
+          assert j.get('validation_protocol', {}).get('holdout_start') == 0.75
+          assert j.get('validation_protocol', {}).get('refill_to_100') is False
+          print(json.dumps({'counts': j.get('counts'), 'holdout_report': j.get('holdout_report')}, ensure_ascii=False, indent=2))
+          PY
+
+      - name: upload research artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robust-factor-validation-${{ github.run_number }}
+          path: data/factor5000/robust/
+          if-no-files-found: error
+
+      - name: push isolated research result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/factor5000/robust/selected_walk_forward.json data/factor5000/robust/validation_all.csv data/factor5000/robust/summary.txt
+          git diff --cached --quiet || git commit -m "research: leak-free walk-forward factor validation"
+          for i in 1 2 3; do
+            if git pull --rebase origin main && git push; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            mkdir -p /tmp/robust_keep
+            cp data/factor5000/robust/selected_walk_forward.json data/factor5000/robust/validation_all.csv data/factor5000/robust/summary.txt /tmp/robust_keep/
+            git fetch origin main
+            git reset --hard origin/main
+            cp /tmp/robust_keep/selected_walk_forward.json data/factor5000/robust/selected_walk_forward.json
+            cp /tmp/robust_keep/validation_all.csv data/factor5000/robust/validation_all.csv
+            cp /tmp/robust_keep/summary.txt data/factor5000/robust/summary.txt
+            git add data/factor5000/robust/selected_walk_forward.json data/factor5000/robust/validation_all.csv data/factor5000/robust/summary.txt
+            git diff --cached --quiet || git commit -m "research: leak-free walk-forward factor validation"
+            git push && exit 0
+            sleep 5
+          done
+          exit 1

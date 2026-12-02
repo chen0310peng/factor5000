@@ -16,6 +16,15 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dsl
 from dsl import compile_formula
+from robust_validation import (DIRECTION_CATS, select_family_representatives,
+                               walk_forward_slices)
+
+# 默认完全保留旧生产流程；ROBUST_VALIDATION=1 仅用于隔离研究运行。
+ROBUST = os.environ.get("ROBUST_VALIDATION") == "1"
+DATA_DIR = os.environ.get("FACTOR_DATA_DIR", "data/factor5000")
+FACTOR_OUTPUT = os.environ.get("FACTOR_OUTPUT", os.path.join(DATA_DIR, "selected_top500.json"))
+FACTOR_IC_OUTPUT = os.environ.get("FACTOR_IC_OUTPUT", os.path.join(DATA_DIR, "ic_all.csv"))
+FACTOR_SUMMARY_OUTPUT = os.environ.get("FACTOR_SUMMARY_OUTPUT", os.path.join(DATA_DIR, "daily_summary.txt"))
 
 BNA = "https://fapi.binance.com"
 # 币安期货镜像域名列表（2026-09-01 新增）：主站路由不稳定时按顺序自动切换，与网页端5镜像竞速同策略
@@ -23,8 +32,11 @@ BN_HOSTS = ["https://fapi.binance.com", "https://fapi1.binance.com", "https://fa
             "https://fapi3.binance.com", "https://fapi4.binance.com"]
 OKX = "https://www.okx.com"
 S = requests.Session(); S.headers.update({"User-Agent": "Mozilla/5.0"})
-CACHE = "data/factor5000/cache"
+CACHE = os.environ.get("FACTOR_CACHE_DIR", os.path.join(DATA_DIR, "cache"))
 os.makedirs(CACHE, exist_ok=True)
+for _output in (FACTOR_OUTPUT, FACTOR_IC_OUTPUT, FACTOR_SUMMARY_OUTPUT):
+    _parent = os.path.dirname(_output)
+    if _parent: os.makedirs(_parent, exist_ok=True)
 
 def get(base, path, params, retries=3):
     for i in range(retries):
@@ -151,7 +163,10 @@ def load_data():
     okx_ok = True
     try:
         for inst in ["BTC-USDT-SWAP", "ETH-USDT-SWAP"]:
-            for bar, days in [("4H",250),("1H",250),("15m",30),("5m",14),("1D",500)]:
+            # 研究模式必须覆盖早期滚动验证段；旧生产模式仍维持原请求量。
+            okx_days = [("4H",250),("1H",250),
+                        ("15m",120 if ROBUST else 30),("5m",60 if ROBUST else 14),("1D",500)]
+            for bar, days in okx_days:
                 D[f"okx_{inst}_{bar}"] = okx_klines(inst, bar, days)
                 D[f"okx_{inst}_{bar}"].to_csv(f"{CACHE}/okx_{inst}_{bar}.csv", index=False)
             print(f"  OKX {inst} 完成", flush=True)
@@ -231,10 +246,10 @@ def build_env(df, fund_s=None, oi_s=None, ratio_s=None):
     return dict(c=c,o=o,h=h,l=l,v=v,tb=tb,t=t,fund=fund,oi_=oiv,ratio=ratio,
                 ret=ret,vwap=vwap,tod=tod,day=day,ABS=np.abs)
 
-def spearman(a, b):
+def spearman(a, b, min_n=100):
     a, b = pd.Series(a), pd.Series(b)
     m = a.notna() & b.notna() & np.isfinite(a) & np.isfinite(b)
-    if m.sum() < 100: return np.nan, int(m.sum())
+    if m.sum() < min_n: return np.nan, int(m.sum())
     ra, rb = a[m].rank(), b[m].rank()
     if ra.std() == 0 or rb.std() == 0: return np.nan, int(m.sum())
     return float(ra.corr(rb)), int(m.sum())
@@ -271,6 +286,24 @@ def trade_sim(fac, c, pd_, dir_):
     pnl = float(np.nansum(strat))
     return sharpe, win, pnl, float(np.mean(np.abs(pos) > 0.25))
 
+
+def trade_sim_robust(fac, c, pd_, dir_):
+    """研究专用：t收盘生成的仓位从t+1收益开始生效，并计万4换手费。"""
+    z = roll_z(fac, 3*pd_ + 20)
+    signal_pos = np.where(np.isfinite(z), dir_ * np.clip(z, -1, 1), 0.0)
+    pos = np.concatenate([[0.0], signal_pos[:-1]])
+    rets = np.concatenate([[0.0], c[1:]/c[:-1]-1])
+    dpos = np.abs(np.diff(pos, prepend=0))
+    strat = pos*rets - 0.0004*dpos
+    sd = np.nanstd(strat)
+    if sd <= 0 or np.isnan(sd): return np.nan, np.nan, np.nan, 0.0
+    sharpe = float(np.nanmean(strat)/sd*np.sqrt(pd_*365))
+    act = strat[np.abs(pos) > 0.25]
+    win = float(np.mean(act > 0)) if len(act) >= 50 else np.nan
+    pnl = float(np.nansum(strat))
+    return sharpe, win, pnl, float(np.mean(np.abs(pos) > 0.25))
+
+
 def os_hit_rate(fac, c, pd_, dir_):
     """超跌超涨：|z|>2 极值点后 2h 收益方向命中率"""
     z = roll_z(fac, 3*pd_ + 20)
@@ -292,10 +325,12 @@ def ns_lift(alert, c, pd_):
     return float(big[m].mean()/base), int(m.sum()), float(base)
 
 def main():
-    db = sqlite3.connect("data/factor5000/factors.db")
+    db = sqlite3.connect(os.path.join(DATA_DIR, "factors.db"))
     rows = db.execute("""SELECT f.id, f.cat, f.name, f.formula, f.tf, r.per_day
                          FROM factors f JOIN runnable r ON f.id = r.id""").fetchall()
-    print(f"待回测因子 {len(rows)} 个（币安+OKX 双源）", flush=True)
+    if ROBUST and os.environ.get("FACTOR_LIMIT"):
+        rows = rows[:max(1, int(os.environ["FACTOR_LIMIT"]))]
+    print(f"待回测因子 {len(rows)} 个（{'无泄漏滚动研究' if ROBUST else '旧生产流程'}）", flush=True)
     D, fund, oi = load_data()
     # 币安/OKX 各自的 ETH/BTC 汇率序列
     ratios = {}
@@ -431,6 +466,159 @@ def main():
                 "lift": None if np.isnan(lift) else round(lift,2),
                 "src": src_code}
 
+    def analyze_robust(fid, cat, name, formula, tf, pd_, hz):
+        """三段扩张窗口验证；最终25%只在全部入选决定后生成只读报告。"""
+        try:
+            src_code = compile_formula(formula, pd_)
+        except Exception:
+            return None
+        if "TODZ(" in src_code: return None
+        got = eval_one(src_code, tf, pd_)
+        if "bn" not in got or len(got["bn"]) < 2: return None
+        syms = ["BTCUSDT", "ETHUSDT"]
+        layouts = {}
+        for sym in syms:
+            fac, env = got["bn"][sym]
+            layout = walk_forward_slices(len(fac), hz)
+            if layout is None: return None
+            layouts[sym] = layout
+
+        records, okx_ics = [], []
+        dir_ = None
+        # 此区块严禁读取 layout["test_start"] 之后的数据。
+        for fold_i in range(3):
+            fold_votes = []
+            for sym in syms:
+                fac, env = got["bn"][sym]
+                fold = layouts[sym]["folds"][fold_i]
+                tr0, tr1 = fold["train_start"], fold["train_end"]
+                va0, va1 = fold["val_start"], fold["val_end"]
+                c = env["c"]
+                fwd = np.concatenate([c[hz:]/c[:-hz]-1, [np.nan]*hz])
+                if cat in DIRECTION_CATS:
+                    sp = trade_sim_robust(fac[tr0:tr1], c[tr0:tr1], pd_, +1)[0]
+                    sm = trade_sim_robust(fac[tr0:tr1], c[tr0:tr1], pd_, -1)[0]
+                    if not np.isfinite(sp) or not np.isfinite(sm): return None
+                    d = 1 if sp >= sm else -1
+                    sim = trade_sim_robust(fac[va0:va1], c[va0:va1], pd_, d)
+                    ic, _ = spearman(fac[va0:va1], fwd[va0:va1], min_n=30)
+                    if (not np.isfinite(ic) or ic*d <= 0 or not np.isfinite(sim[0])
+                            or not np.isfinite(sim[2]) or sim[0] <= 0 or sim[2] <= 0):
+                        return None
+                    rec = {"fold": fold_i, "sym": sym, "ic": ic, "sharpe": sim[0],
+                           "win": sim[1], "pnl": sim[2]}
+                else:
+                    train_ic, _ = spearman(fac[tr0:tr1], fwd[tr0:tr1], min_n=30)
+                    if not np.isfinite(train_ic) or train_ic == 0: return None
+                    d = 1 if train_ic > 0 else -1
+                    ic, _ = spearman(fac[va0:va1], fwd[va0:va1], min_n=30)
+                    if not np.isfinite(ic) or ic*d <= 0: return None
+                    rec = {"fold": fold_i, "sym": sym, "ic": ic}
+                    if cat == "超跌超涨防护":
+                        hit, _ = os_hit_rate(fac[va0:va1], c[va0:va1], pd_, d)
+                        if not np.isfinite(hit) or hit < 0.50: return None
+                        rec["hit"] = hit
+                    elif cat == "消息面防护":
+                        lift, _, _ = ns_lift(fac[va0:va1], c[va0:va1], pd_)
+                        if not np.isfinite(lift) or lift < 1.0: return None
+                        rec["lift"] = lift
+                fold_votes.append(d)
+                records.append(rec)
+
+            # 同一fold双币、三个fold之间的方向都必须一致，不用少数服从多数。
+            if len(set(fold_votes)) != 1: return None
+            fold_dir = fold_votes[0]
+            if dir_ is None: dir_ = fold_dir
+            if fold_dir != dir_: return None
+
+            # OKX只能审核相同日历验证段，不能拿最近数据或最终测试期替代。
+            if "okx" in got and len(got["okx"]) == 2:
+                for sym in syms:
+                    if sym not in got["okx"]: continue
+                    bfac, benv = got["bn"][sym]
+                    fold = layouts[sym]["folds"][fold_i]
+                    start_t = benv["t"][fold["val_start"]]
+                    end_i = fold["val_end"]
+                    end_t = benv["t"][end_i] if end_i < len(benv["t"]) else np.inf
+                    ofac, oenv = got["okx"][sym]
+                    mask = (oenv["t"] >= start_t) & (oenv["t"] < end_t)
+                    idx = np.flatnonzero(mask)
+                    if len(idx) < 30: continue
+                    oc = oenv["c"][idx]
+                    ofwd = np.concatenate([oc[hz:]/oc[:-hz]-1, [np.nan]*hz])
+                    oic, _ = spearman(ofac[idx], ofwd, min_n=30)
+                    if np.isfinite(oic): okx_ics.append((oic, fold_dir))
+
+        if dir_ not in (-1, 1) or len(records) != 6: return None
+        okx_ok = None if not okx_ics else all(np.sign(ic) == dir_ for ic, _ in okx_ics)
+        if okx_ok is False: return None       # 明确跨平台反向，不降权保留
+        okx_note = "—" if not okx_ics else f"✓{len(okx_ics)}段/{np.mean([x[0] for x in okx_ics]):+.3f}"
+
+        def avg(key):
+            vals = [r[key] for r in records if key in r and np.isfinite(r[key])]
+            return float(np.mean(vals)) if vals else np.nan
+
+        icV = avg("ic")
+        if not np.isfinite(icV) or icV*dir_ <= 0: return None
+        sharpeV, winV, pnlV = avg("sharpe"), avg("win"), avg("pnl")
+        hitV, liftV = avg("hit"), avg("lift")
+
+        # 以下仅生成报告。test* 字段不得进入tier、权重、排序或族代表选择。
+        test = {"testIC": [], "testSharpe": [], "testPnl": [], "testWin": [],
+                "testHit": [], "testLift": []}
+        for sym in syms:
+            fac, env = got["bn"][sym]
+            start = layouts[sym]["test_start"]
+            c = env["c"][start:]
+            ff = fac[start:]
+            fwd = np.concatenate([c[hz:]/c[:-hz]-1, [np.nan]*hz])
+            ic, _ = spearman(ff, fwd, min_n=30)
+            if np.isfinite(ic): test["testIC"].append(ic)
+            if cat in DIRECTION_CATS:
+                sim = trade_sim_robust(ff, c, pd_, dir_)
+                for key, value in (("testSharpe", sim[0]), ("testWin", sim[1]), ("testPnl", sim[2])):
+                    if np.isfinite(value): test[key].append(value)
+            elif cat == "超跌超涨防护":
+                value, _ = os_hit_rate(ff, c, pd_, dir_)
+                if np.isfinite(value): test["testHit"].append(value)
+            elif cat == "消息面防护":
+                value, _, _ = ns_lift(ff, c, pd_)
+                if np.isfinite(value): test["testLift"].append(value)
+
+        def test_avg(key):
+            return float(np.mean(test[key])) if test[key] else np.nan
+
+        def clean(value, digits=4):
+            return None if not np.isfinite(value) else round(float(value), digits)
+
+        return {"id": fid, "cat": cat, "name": name, "formula": formula, "tf": tf,
+                "per_day": pd_, "dir": dir_, "icF": None, "icR": clean(icV),
+                "icV": clean(icV), "agree": 1.0, "okx": okx_note, "okx_ok": okx_ok,
+                "sharpe": clean(sharpeV, 2), "win": clean(winV, 3), "pnl": clean(pnlV),
+                "hit": clean(hitV, 3), "lift": clean(liftV, 2),
+                "sharpeV": clean(sharpeV, 4), "winV": clean(winV, 4), "pnlV": clean(pnlV, 6),
+                "hitV": clean(hitV, 4), "liftV": clean(liftV, 4),
+                "testIC": clean(test_avg("testIC")), "testSharpe": clean(test_avg("testSharpe"), 4),
+                "testPnl": clean(test_avg("testPnl"), 6), "testWin": clean(test_avg("testWin"), 4),
+                "testHit": clean(test_avg("testHit"), 4), "testLift": clean(test_avg("testLift"), 4),
+                "validation_folds": 3, "embargo_bars": hz, "test_report_only": True,
+                "src": src_code}
+
+    def robust_tier(r):
+        cons = (r["icV"] or 0) * r["dir"]
+        if cons < 0.002: return None
+        if r["cat"] in DIRECTION_CATS:
+            if not r["sharpeV"] or r["sharpeV"] <= 0 or not r["pnlV"] or r["pnlV"] <= 0:
+                return None
+            return "high" if r["sharpeV"] > 0.3 and (r["winV"] is None or r["winV"] >= 0.5) else "mid"
+        if r["cat"] == "超跌超涨防护":
+            if r["hitV"] is None or r["hitV"] < 0.52: return None
+            return "high" if r["hitV"] >= 0.55 else "mid"
+        if r["cat"] == "消息面防护":
+            if r["liftV"] is None or r["liftV"] < 1.0: return None
+            return "high" if r["liftV"] >= 1.15 else "mid"
+        return None
+
     def tier_of(r):
         """分类有效性判定：方向类以样本外模拟夏普为主，防御类以命中率/提升倍数为主"""
         if r["cat"] in ("波段","日内","超短线"):
@@ -458,26 +646,34 @@ def main():
             if abs(r["icR"]) >= 0.002 or (r["lift"] is not None and r["lift"] >= 0.9): return "low"
         return None
 
+    def evaluate_candidate(fid, cat, name, formula, tf, pd_, hz):
+        analyzer = analyze_robust if ROBUST else analyze
+        r = analyzer(fid, cat, name, formula, tf, pd_, hz)
+        if not r: return None
+        conf = robust_tier(r) if ROBUST else tier_of(r)
+        if not conf: return None
+        r["conf"] = conf
+        if ROBUST:
+            # 权重只来自验证IC与方向一致性；OKX不一致已在analyze中拒绝。
+            w = max(r["icV"] * r["dir"], 0) * r["agree"]
+        else:
+            w = abs(r["icR"]) * r["agree"]
+            if r["okx_ok"] is False: w *= 0.5
+            elif r["okx_ok"] is None: w *= 0.75
+            if cat in DIRECTION_CATS and r["sharpe"] is not None and r["sharpe"] <= 0:
+                w *= 0.2                  # 旧生产逻辑原样保留
+        r["w"] = round(w, 5)
+        if not np.isfinite(r["w"]) or r["w"] <= 0: return None
+        return r
+
     results = []
     t0 = time.time()
     for i, (fid, cat, name, formula, tf, pd_) in enumerate(rows):
         if i % 200 == 0:
             print(f"  {i}/{len(rows)} 用时{time.time()-t0:.0f}s", flush=True)
         hz = HZN.get(cat, lambda p: max(1, p//6))(pd_)
-        r = analyze(fid, cat, name, formula, tf, pd_, hz)
-        if not r: continue
-        conf = tier_of(r)
-        if not conf: continue
-        r["conf"] = conf
-        w = abs(r["icR"]) * r["agree"]
-        if r["okx_ok"] is False: w *= 0.5
-        elif r["okx_ok"] is None: w *= 0.75
-        if cat in ("波段","日内","超短线") and r["sharpe"] is not None and r["sharpe"] <= 0:
-            w *= 0.2                      # 样本外模拟亏损的，权重降为1/5
-        r["w"] = round(w, 5)
-        if not np.isfinite(r["w"]) or r["w"] <= 0:
-            continue                     # NaN/非法权重不得入池，防止合成信号与闸门序列被污染
-        results.append(r)
+        r = evaluate_candidate(fid, cat, name, formula, tf, pd_, hz)
+        if r: results.append(r)
     print(f"\n通过有效性门槛: {len(results)} "
           f"(high={sum(1 for r in results if r['conf']=='high')}, "
           f"mid={sum(1 for r in results if r['conf']=='mid')}, "
@@ -507,25 +703,13 @@ def main():
     sc_results = []
     for fid, name, formula, tf, pd_ in sc_cands:
         hz = max(1, pd_//48)
-        r = analyze(fid, "超短线", name, formula, tf, pd_, hz)
-        if not r: continue
-        conf = tier_of(r)
-        if not conf: continue
-        r["conf"] = conf
-        w = abs(r["icR"]) * r["agree"]
-        if r["okx_ok"] is False: w *= 0.5
-        elif r["okx_ok"] is None: w *= 0.75
-        if r["sharpe"] is not None and r["sharpe"] <= 0:
-            w *= 0.2
-        r["w"] = round(w, 5)
-        if not np.isfinite(r["w"]) or r["w"] <= 0:
-            continue                     # NaN/非法权重不得入池，防止合成信号与闸门序列被污染
-        sc_results.append(r)
+        r = evaluate_candidate(fid, "超短线", name, formula, tf, pd_, hz)
+        if r: sc_results.append(r)
     print(f"超短线动态池: {len(sc_results)}", flush=True)
     results.extend(sc_results)
 
     pd.DataFrame([{k: v for k, v in r.items() if k != "src"} for r in results]).to_csv(
-        "data/factor5000/ic_all.csv", index=False, encoding="utf-8-sig")
+        FACTOR_IC_OUTPUT, index=False, encoding="utf-8-sig")
 
     # ===== 去同质化选拔（2026-08-31 新增） =====
     # 背景：波段池曾 90/100 全是"ROC动量_Xbar_平滑Y"参数变体——本质是同一信号复制90份，
@@ -545,21 +729,28 @@ def main():
     selected = {}
     for cat in ["波段", "日内", "超跌超涨防护", "消息面防护", "超短线"]:
         pool = [r for r in results if r["cat"] == cat]
-        pool.sort(key=lambda r: -r["w"])
-        picked, skipped, famcnt = [], [], {}
-        for r in pool:
-            f = fam_of(r["name"])
-            if famcnt.get(f, 0) < FAM_CAP:
-                picked.append(r); famcnt[f] = famcnt.get(f, 0) + 1
-            else:
-                skipped.append(r)
-            if len(picked) >= 100:
-                break
-        if len(picked) < 100:                       # 池子不够多样化时，用被跳过的按权重补足，宁可同质也不缺编
-            need = 100 - len(picked)
-            picked.extend(skipped[:need])
+        if ROBUST:
+            picked = select_family_representatives(results, cat, max_count=100)
+        else:
+            pool.sort(key=lambda r: -r["w"])
+            picked, skipped = [], []
+            famcnt = {}
+            for r in pool:
+                f = fam_of(r["name"])
+                if famcnt.get(f, 0) < FAM_CAP:
+                    picked.append(r); famcnt[f] = famcnt.get(f, 0) + 1
+                else:
+                    skipped.append(r)
+                if len(picked) >= 100:
+                    break
+            if len(picked) < 100:                   # 旧生产逻辑原样保留，研究模式绝不执行此回补
+                need = 100 - len(picked)
+                picked.extend(skipped[:need])
+        famcnt = {}
+        for r in picked:
+            f = fam_of(r["name"]); famcnt[f] = famcnt.get(f, 0) + 1
         if len(picked) < 100:
-            print(f"  ⚠️ {cat}: 有效因子仅 {len(picked)} 个，不足100，全部上岗", flush=True)
+            print(f"  ⚠️ {cat}: 有效因子仅 {len(picked)} 个，不足100，{'保持空缺不回补' if ROBUST else '旧流程处理'}", flush=True)
         selected[cat] = picked
         if pool:
             s_ = [r["sharpe"] for r in picked if r["sharpe"] is not None]
@@ -572,13 +763,32 @@ def main():
                for r in db.execute("""SELECT f.id, f.cat, f.name, f.formula, f.tf,
                                       CASE WHEN r.id IS NULL THEN 0 ELSE 1 END
                                       FROM factors f LEFT JOIN runnable r ON f.id=r.id""")]
+    method = ("三段扩张训练/验证+双币方向一致+逐fold扣费正收益/正夏普/同向IC+OKX同日历段审核+每族1代表；"
+              "最终25%仅只读报告，禁止调参") if ROBUST else "波段/日内/超短线=模拟交易夏普+IC+近期方向一致性闸；超跌超涨=极值反转命中率；消息面=事件研究提升倍数；币安+OKX双源验证"
     out = {"generated_at": time.strftime("%Y-%m-%d %H:%M"), "selected": selected,
-           "counts": {k: len(v) for k, v in selected.items()},
-           "method": "波段/日内/超短线=模拟交易夏普+IC+近期方向一致性闸；超跌超涨=极值反转命中率；消息面=事件研究提升倍数；币安+OKX双源验证",
+           "counts": {k: len(v) for k, v in selected.items()}, "method": method,
            "library_total": len(library), "library": library}
-    with open("data/factor5000/selected_top500.json", "w", encoding="utf-8") as f:
+    if ROBUST:
+        out["research_only"] = True
+        out["production_replacement_allowed"] = False
+        out["validation_protocol"] = {
+            "fold_boundaries": [[0.35, 0.50], [0.50, 0.65], [0.65, 0.75]],
+            "holdout_start": 0.75, "embargo": "每段训练/验证终点前均留hz根",
+            "ic_min_samples": 30, "family_cap": 1, "refill_to_100": False,
+            "holdout_usage": "test report only, do not tune",
+        }
+        holdout = {}
+        for cat, items in selected.items():
+            pnls = [r["testPnl"] for r in items if r.get("testPnl") is not None]
+            sharpes = [r["testSharpe"] for r in items if r.get("testSharpe") is not None]
+            holdout[cat] = {"factors": len(items), "test_pnl_mean": float(np.mean(pnls)) if pnls else None,
+                            "test_positive_ratio": float(np.mean(np.asarray(pnls) > 0)) if pnls else None,
+                            "test_sharpe_mean": float(np.mean(sharpes)) if sharpes else None,
+                            "report_only": True}
+        out["holdout_report"] = holdout
+    with open(FACTOR_OUTPUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False)
-    print("已输出 data/factor5000/selected_top500.json", flush=True)
+    print(f"已输出 {FACTOR_OUTPUT}", flush=True)
 
     # ===== 三模式闸门状态摘要（与网页版同规则的近似实现，写入 daily_summary.txt 供邮件展示） =====
     def rolling_z_arr(a, w=200):
@@ -664,7 +874,10 @@ def main():
         lines.append("⛔=该池近7日模拟亏损，网页端已自动暂停该模式开新仓；回暖自动放行。")
         lines.append("【今日上岗】" + " ".join(f"{k}{len(v)}" for k, v in selected.items()))
         summary = "\n".join(lines)
-        with open("data/factor5000/daily_summary.txt", "w", encoding="utf-8") as f:
+        if ROBUST:
+            lines.append("研究隔离结果：最终25%只读报告不参与筛选，未替换生产因子池。")
+            summary = "\n".join(lines)
+        with open(FACTOR_SUMMARY_OUTPUT, "w", encoding="utf-8") as f:
             f.write(summary)
         print(summary, flush=True)
     except Exception as e:
