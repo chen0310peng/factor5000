@@ -1,10 +1,17 @@
 name: daily factor mining and lifecycle research
 
 on:
+  schedule:
+    # 每天北京时间 17:17（UTC 09:17），无需本地电脑在线。
+    - cron: '17 9 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: factor-evolution-daily
+  cancel-in-progress: false
 
 jobs:
   evolve:
@@ -14,6 +21,9 @@ jobs:
       FACTOR_OUTPUT: data/factor5000/evolution/selected_walk_forward.json
       FACTOR_IC_OUTPUT: data/factor5000/evolution/validation_all.csv
       FACTOR_SUMMARY_OUTPUT: data/factor5000/evolution/summary.txt
+      MAIL_USER: ${{ secrets.MAIL_USER }}
+      MAIL_PASS: ${{ secrets.MAIL_PASS }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,14 +63,6 @@ jobs:
           print(json.dumps(j, ensure_ascii=False, indent=2))
           PY
 
-      - name: upload evolution research artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: factor-evolution-${{ github.run_number }}
-          path: data/factor5000/evolution/
-          if-no-files-found: error
-
       - name: push candidate library and isolated research result
         run: |
           git config user.name "github-actions[bot]"
@@ -85,3 +87,33 @@ jobs:
             sleep 5
           done
           exit 1
+
+      - name: render daily HTML evolution report
+        id: report
+        if: always()
+        env:
+          RUN_DATE: ${{ steps.date.outputs.date }}
+          JOB_STATUS: ${{ job.status }}
+        run: python evolution_report.py --date "${RUN_DATE:-$(TZ=Asia/Shanghai date +%F)}"
+
+      - name: upload evolution research artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factor-evolution-${{ github.run_number }}
+          path: data/factor5000/evolution/
+          if-no-files-found: error
+
+      - name: send daily evolution HTML email
+        if: always() && steps.report.conclusion == 'success' && env.MAIL_TO != ''
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.qq.com
+          server_port: 465
+          username: ${{ env.MAIL_USER }}
+          password: ${{ env.MAIL_PASS }}
+          to: ${{ env.MAIL_TO }}
+          from: 因子进化云端
+          subject: ${{ steps.report.outputs.subject }}
+          html_body: file://${{ steps.report.outputs.html_path }}
+          priority: normal
