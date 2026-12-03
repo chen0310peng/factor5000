@@ -1,0 +1,87 @@
+name: daily factor mining and lifecycle research
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  evolve:
+    runs-on: ubuntu-latest
+    env:
+      ROBUST_VALIDATION: '1'
+      FACTOR_OUTPUT: data/factor5000/evolution/selected_walk_forward.json
+      FACTOR_IC_OUTPUT: data/factor5000/evolution/validation_all.csv
+      FACTOR_SUMMARY_OUTPUT: data/factor5000/evolution/summary.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: install deps
+        run: pip install pandas numpy requests
+
+      - name: choose Asia Shanghai research date
+        id: date
+        run: echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: mine twelve diverse research candidates
+        env:
+          RUN_DATE: ${{ steps.date.outputs.date }}
+        run: python factor_mining.py mine --date "$RUN_DATE"
+
+      - name: evaluate all candidates with frozen robust protocol
+        run: python dynamic_factor_select.py --refresh
+        timeout-minutes: 180
+
+      - name: update lifecycle and prune ten-day zombies when due
+        env:
+          RUN_DATE: ${{ steps.date.outputs.date }}
+        run: python factor_mining.py update --date "$RUN_DATE" --validation-csv "$FACTOR_IC_OUTPUT"
+
+      - name: verify production signals and execution were not changed
+        run: |
+          git diff --exit-code -- live_engine.py data/factor5000/selected_top500.json data/factor5000/daily_summary.txt
+          python - <<'PY'
+          import json
+          j = json.load(open('data/factor5000/evolution/latest.json', encoding='utf-8'))
+          assert j['production_promotion'] is False
+          assert j['deletion_mode'] == 'soft_delete_keep_history'
+          print(json.dumps(j, ensure_ascii=False, indent=2))
+          PY
+
+      - name: upload evolution research artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factor-evolution-${{ github.run_number }}
+          path: data/factor5000/evolution/
+          if-no-files-found: error
+
+      - name: push candidate library and isolated research result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/factor5000/factors.db data/factor5000/evolution/
+          git diff --cached --quiet || git commit -m "research: daily factor mining and lifecycle update"
+          for i in 1 2 3; do
+            if git pull --rebase origin main && git push; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            mkdir -p /tmp/evolution_keep
+            cp data/factor5000/factors.db /tmp/evolution_keep/factors.db
+            cp -r data/factor5000/evolution /tmp/evolution_keep/evolution
+            git fetch origin main
+            git reset --hard origin/main
+            cp /tmp/evolution_keep/factors.db data/factor5000/factors.db
+            cp -r /tmp/evolution_keep/evolution data/factor5000/evolution
+            git add data/factor5000/factors.db data/factor5000/evolution/
+            git diff --cached --quiet || git commit -m "research: daily factor mining and lifecycle update"
+            git push && exit 0
+            sleep 5
+          done
+          exit 1
