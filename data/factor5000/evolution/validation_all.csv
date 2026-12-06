@@ -1,2 +1,1 @@
-﻿id,cat,name,formula,tf,per_day,dir,icF,icR,icV,agree,okx,okx_ok,sharpe,win,pnl,hit,lift,sharpeV,winV,pnlV,hitV,liftV,testIC,testSharpe,testPnl,testWin,testHit,testLift,validation_folds,embargo_bars,test_report_only,conf,w
-OS-0926_SC15,超短线,月VWAP偏离_30d·15m变体,(close - VWAP_30d)/VWAP_30d,15m,96,-1,,-0.0927,-0.0927,1.0,✓6段/-0.092,True,1.61,0.512,0.0238,,,1.608,0.5117,0.023787,,,-0.0244,-2.6051,-0.158439,0.4931,,,3,2,True,high,0.0927
+﻿
