@@ -1,94 +1,86 @@
 {
- "generated_at": "2026-11-30 09:02",
+ "generated_at": "2026-12-07 08:59",
  "params_locked": {
   "W": 7,
   "ge": 0.9
  },
- "baseline_60d": 0.71,
- "current_params_60d": -0.99,
+ "baseline_60d": -3.94,
+ "current_params_60d": -0.82,
  "grid": [
   {
    "W": 3,
    "ge": 0.7,
-   "total": 0.25,
-   "improved": false
+   "total": -2.81,
+   "improved": true
   },
   {
    "W": 3,
    "ge": 0.9,
-   "total": 0.71,
-   "improved": false
+   "total": -3.79,
+   "improved": true
   },
   {
    "W": 3,
    "ge": 1.1,
-   "total": 0.71,
+   "total": -3.98,
    "improved": false
   },
   {
    "W": 5,
    "ge": 0.7,
-   "total": -0.25,
-   "improved": false
+   "total": -1.82,
+   "improved": true
   },
   {
    "W": 5,
    "ge": 0.9,
-   "total": 0.36,
-   "improved": false
+   "total": -1.05,
+   "improved": true
   },
   {
    "W": 5,
    "ge": 1.1,
-   "total": 0.52,
-   "improved": false
+   "total": -1.87,
+   "improved": true
   },
   {
    "W": 7,
    "ge": 0.7,
-   "total": -1.22,
-   "improved": false
+   "total": -1.05,
+   "improved": true
   },
   {
    "W": 7,
    "ge": 0.9,
-   "total": -0.99,
-   "improved": false
+   "total": -0.82,
+   "improved": true
   },
   {
    "W": 7,
    "ge": 1.1,
-   "total": 0.25,
-   "improved": false
+   "total": -0.88,
+   "improved": true
   },
   {
    "W": 10,
    "ge": 0.7,
-   "total": -0.91,
-   "improved": false
+   "total": -1.56,
+   "improved": true
   },
   {
    "W": 10,
    "ge": 0.9,
-   "total": -0.69,
-   "improved": false
+   "total": -1.27,
+   "improved": true
   },
   {
    "W": 10,
    "ge": 1.1,
-   "total": -0.19,
-   "improved": false
+   "total": -1.09,
+   "improved": true
   }
  ],
  "history": [
-  {
-   "week": "2026-09-14",
-   "pool": "2026-09-14 00:43",
-   "baseline": 0.0,
-   "current_params": 0.0,
-   "current_improved": false,
-   "grid_improved": 0
-  },
   {
    "week": "2026-09-21",
    "pool": "2026-09-21 00:42",
@@ -176,6 +168,14 @@
    "current_params": -0.99,
    "current_improved": false,
    "grid_improved": 0
+  },
+  {
+   "week": "2026-12-07",
+   "pool": "2026-12-07 08:34",
+   "baseline": -3.94,
+   "current_params": -0.82,
+   "current_improved": true,
+   "grid_improved": 11
   }
  ],
  "review_needed": false,
