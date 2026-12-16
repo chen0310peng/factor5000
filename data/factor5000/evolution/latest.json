@@ -1,16 +1,16 @@
 {
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "action": "validate_and_prune",
-  "evaluated_this_day": 150,
-  "research_passed": 1,
-  "research_failed": 149,
+  "evaluated_this_day": 162,
+  "research_passed": 3,
+  "research_failed": 159,
   "prune_due": false,
   "retired_count": 0,
   "retired_ids": [],
   "next_prune_date": "2026-12-23",
   "lifecycle_counts": {
     "legacy_observation": 2779,
-    "probation": 144,
+    "probation": 156,
     "retired": 2317
   },
   "deletion_mode": "soft_delete_keep_history",
