@@ -43,6 +43,40 @@ def metric(label, value, color=TEXT):
             f'<div style="font-size:11px;color:{MUTED};margin-top:3px;">{esc(label)}</div></td>')
 
 
+def scalp_shadow_section(shadow):
+    """手机端顶部影子摘要；文件缺失时明确降级，不使用旧数据冒充本轮结果。"""
+    if not shadow:
+        return (f'<tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">⚡ 超短持仓影子（独立研究）</td></tr>'
+                f'<tr><td style="padding:0 6px 10px;"><div style="background:{CARD};border:1px solid {GOLD};'
+                f'border-radius:10px;padding:10px 12px;color:{GOLD};font-size:12px;">'
+                '本轮未生成影子汇总；其余挖掘、验证和清退结果不受影响。</div></td></tr>')
+
+    def totals(key):
+        parts = [r.get(key) or {} for r in shadow.get("factors", []) if r.get("status") == "evaluated"]
+        trades = sum(int(p.get("trades") or 0) for p in parts)
+        gross = sum(float(p.get("gross_sum") or 0) for p in parts)
+        fee = sum(float(p.get("fee_sum") or 0) for p in parts)
+        net = sum(float(p.get("net_sum") or 0) for p in parts)
+        if not trades:
+            return "无交易样本"
+        return (f'{trades:,}笔｜单笔毛{gross/trades:+.4f}%｜费{fee/trades:.4f}%｜'
+                f'<span style="color:{GREEN if net > 0 else RED};font-weight:700;">净{net/trades:+.4f}%</span>')
+
+    cards = "".join((
+        metric("原生候选", shadow.get("candidate_count", "—"), BLUE),
+        metric("六段验证全正", shadow.get("validation_all_six_positive_count", "—"), GREEN),
+        metric("最终25%为正·只读", shadow.get("holdout_positive_count", "—"), GOLD),
+        metric("方向不稳定", shadow.get("direction_unstable_count", "—"), RED),
+    ))
+    return f'''<tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">⚡ 超短持仓影子（独立研究）</td></tr>
+<tr><td style="padding:0 6px 4px;"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:4px;"><tr>{cards}</tr></table></td></tr>
+<tr><td style="padding:0 6px 10px;"><div style="background:{CARD};border:1px solid {BORDER};border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.75;color:{TEXT};">
+<b>三段验证：</b>{totals("validation")}<br>
+<b>最终25%只读：</b>{totals("test_report_only")}<br>
+<span style="color:{MUTED};">计算错误 {esc(shadow.get("error_count", "—"))} 个。已匹配补仓、分批止盈、移动止损、60分钟限时、利润巡航和逐腿费用；六段全正也不等于自动转正。合计只用于候选体检，不是账户收益。</span>
+</div></td></tr>'''
+
+
 def load_new_factors(db_path, mine):
     ids = mine.get("inserted_ids") or []
     if not ids or not Path(db_path).exists():
@@ -94,8 +128,10 @@ def build_report(data_dir, date, job_status):
     generated = mine.get("generated", "—")
     research_passed = latest.get("research_passed", len(passed) if passed else "—")
     retired = latest.get("retired_count", "—")
+    shadow = read_json(evolution / "scalp_shadow_summary.json")
+    shadow_subject = f' · 超短全正{shadow["validation_all_six_positive_count"]}' if shadow else " · 超短影子未出"
     subject = (f"🧬 因子进化日报 {date[5:]}｜新增{generated} · 研究通过{research_passed} · "
-               f"清退{retired} · {status_text}")
+               f"清退{retired}{shadow_subject} · {status_text}")
 
     category_order = ["超短线", "日内", "波段", "超跌超涨防护", "消息面防护"]
     by_category = mine.get("by_category") or {}
@@ -104,7 +140,7 @@ def build_report(data_dir, date, job_status):
         f'<td style="padding:6px 9px;text-align:right;color:{BLUE};font-weight:700;">'
         f'{esc(by_category.get(cat, 0 if mine else "—"))}</td></tr>'
         for cat in category_order
-    ) or f'<tr><td style="padding:8px;color:{MUTED};">未生成本日挖掘报告</td></tr>'
+    ) if mine else f'<tr><td style="padding:8px;color:{MUTED};">未生成本日挖掘报告</td></tr>'
 
     factor_rows = []
     for fid, cat, family, name, tf in factors:
@@ -161,6 +197,7 @@ def build_report(data_dir, date, job_status):
 <tr><td style="padding:0 6px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:4px;">
 <tr>{metric("本日新增", generated, BLUE)}{metric("研究通过", research_passed, GREEN)}{metric("本日清退", retired, GOLD)}{metric("可运行研究池", counts.get("runnable", "—"))}</tr>
 </table></td></tr>
+{scalp_shadow_section(shadow)}
 <tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">① 今日挖掘配额</td></tr>
 <tr><td style="padding:0 6px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="background:{CARD};border:1px solid {BORDER};border-radius:10px;">{category_cells}</table></td></tr>
 <tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">② 新因子逐条结果</td></tr>
