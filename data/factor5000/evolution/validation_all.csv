@@ -1,4 +1,1 @@
-﻿id,cat,name,formula,tf,per_day,dir,icF,icR,icV,agree,okx,okx_ok,sharpe,win,pnl,hit,lift,sharpeV,winV,pnlV,hitV,liftV,testIC,testSharpe,testPnl,testWin,testHit,testLift,validation_folds,embargo_bars,test_report_only,conf,w
-OS-0332,超跌超涨防护,连阳线_3bar_1h,连续3根1h阳线K线; 历史同计数后的反转概率,1h~1d,24,-1,,-0.0453,-0.0453,1.0,✓6段/-0.045,True,,,,0.571,,,,,0.5713,,-0.0013,,,,0.5381,,3,2,True,high,0.0453
-OS-0333,超跌超涨防护,连阳线_3bar_4h,连续3根4h阳线K线; 历史同计数后的反转概率,1h~1d,24,-1,,-0.0453,-0.0453,1.0,✓6段/-0.045,True,,,,0.571,,,,,0.5713,,-0.0013,,,,0.5381,,3,2,True,high,0.0453
-OS-0334,超跌超涨防护,连阳线_3bar_1d,连续3根1d阳线K线; 历史同计数后的反转概率,1h~1d,24,-1,,-0.0453,-0.0453,1.0,✓6段/-0.045,True,,,,0.571,,,,,0.5713,,-0.0013,,,,0.5381,,3,2,True,high,0.0453
+﻿
