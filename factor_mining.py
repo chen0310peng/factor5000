@@ -97,6 +97,68 @@ HYPOTHESES = [
          formula="OUT=ABS(open-shift(close,1))>{k}*ATR(h,l,c,{n})"),
 ]
 
+# 2026-12-17 失败审计：以下机制已有多个参数版本，但本轮没有任何滚动进展。
+# 只暂停继续生成；已入库候选仍按原冻结协议评估和退出，不做永久拉黑。
+PAUSED_FAMILIES = {
+    "EV/短动量主动量共振", "EV/短窗突破主动量", "EV/实体与主动量压力",
+    "EV/短RSI变化率", "EV/短窗量价冲击", "EV/VWAP量价偏离",
+    "EV/主动量价格背离", "EV/收盘位置平滑", "EV/开盘区间量能突破",
+    "EV/价量相关状态变化", "EV/趋势效率", "EV/波动调整斜率",
+    "EV/趋势量能确认", "EV/收益波动异常", "EV/跳空波动异常",
+}
+
+# 替换假设强调不同的价格结构，不沿用被暂停机制仅改参数的做法。
+HYPOTHESES.extend([
+    dict(cat="超短线", family="结构突破实体确认", name="结构突破实体确认_{n}_{s}",
+         grid=dict(n=[6, 10, 16, 24], s=[2, 3, 5]),
+         formula="U=(close-HHV(shift(high,1),{n}))/(ATR(h,l,c,14)+0.000001*close); D=(LLV(shift(low,1),{n})-close)/(ATR(h,l,c,14)+0.000001*close); B=(close-open)/(high-low+0.000001*close); OUT=SMA((U-D)*B,{s})"),
+    dict(cat="超短线", family="影线吸收反转", name="影线吸收反转_{n}_{v}",
+         grid=dict(n=[3, 5, 8, 12], v=[12, 20, 30]),
+         formula="W=(MIN(open,close)-low-(high-MAX(open,close)))/(high-low+0.000001*close); OUT=SMA(W,{n})*PCTL(ABS(ret),{v})"),
+    dict(cat="超短线", family="微趋势连续性", name="微趋势连续性_{n}_{s}",
+         grid=dict(n=[5, 8, 12, 20], s=[2, 3, 5]),
+         formula="U=SUM(close>shift(close,1),{n}); D=SUM(close<shift(close,1),{n}); OUT=SMA((U-D)/{n},{s})"),
+    dict(cat="超短线", family="主动量变化共振", name="主动量变化共振_{n}_{m}",
+         grid=dict(n=[5, 8, 12, 20], m=[3, 5, 8]),
+         formula="B=2*tb/(volume+0.000001)-1; M=(close-SMA(close,{n}))/(STD(close,{n})+0.000001*close); OUT=M*(B-SMA(B,{m}))"),
+    dict(cat="超短线", family="短窗极端回归", name="短窗极端回归_{n}_{v}",
+         grid=dict(n=[8, 12, 20, 30], v=[12, 20, 30]),
+         formula="Z=ZSCORE(close,{n}); Q=PCTL(ABS(ret),{v}); OUT=-Z*Q"),
+
+    dict(cat="日内", family="VWAP偏离变化", name="VWAP偏离变化_{n}_{m}",
+         grid=dict(n=[8, 12, 20, 30], m=[3, 5, 8]),
+         formula="D=close/(VWAPN(h,l,c,v,{n})+0.000001*close)-1; OUT=-(D-SMA(D,{m}))"),
+    dict(cat="日内", family="区间突破收盘质量", name="区间突破收盘质量_{n}_{s}",
+         grid=dict(n=[8, 12, 20, 30], s=[2, 3, 5]),
+         formula="U=HHV(shift(high,1),{n}); D=LLV(shift(low,1),{n}); Q=(close-D)/(U-D+0.000001*close); B=ABS(close-open)/(high-low+0.000001*close); OUT=SMA((Q-0.5)*B,{s})"),
+    dict(cat="日内", family="长短动量一致", name="长短动量一致_{n}_{m}",
+         grid=dict(n=[6, 12, 24], m=[24, 48, 96]),
+         formula="F=ROC(close,{n}); S=ROC(close,{m}); OUT=(F+S)/(STD(ret,{m})+0.000001)"),
+    dict(cat="日内", family="实体效率", name="实体效率_{n}_{s}",
+         grid=dict(n=[6, 12, 20, 30], s=[2, 3, 5]),
+         formula="E=SUM(close-open,{n})/(SUM(ABS(close-open),{n})+0.000001*close); OUT=SMA(E,{s})"),
+    dict(cat="日内", family="价量趋势背离", name="价量趋势背离_{n}_{m}",
+         grid=dict(n=[8, 12, 20, 30], m=[6, 12, 24]),
+         formula="C=rolling_corr(close,volume,{n}); OUT=ROC(close,{m})*(1-C)"),
+
+    dict(cat="波段", family="均线结构趋势", name="均线结构趋势_{n}_{m}_{a}",
+         grid=dict(n=[6, 12, 20], m=[24, 48, 72], a=[3, 5, 8]),
+         formula="M=SMA(close,{n})-SMA(close,{m}); OUT=SMA(M,{a})/(ATR(h,l,c,14)+0.000001*close)"),
+    dict(cat="波段", family="通道位置趋势", name="通道位置趋势_{n}_{s}",
+         grid=dict(n=[18, 24, 36, 48, 72], s=[3, 5, 8]),
+         formula="P=(close-LLV(low,{n}))/(HHV(high,{n})-LLV(low,{n})+0.000001*close); OUT=SMA(P,{s})-0.5"),
+    dict(cat="波段", family="趋势回撤延续", name="趋势回撤延续_{n}_{m}_{s}",
+         grid=dict(n=[6, 12, 20], m=[36, 48, 72], s=[3, 5, 8]),
+         formula="T=SMA(close,{n})/(SMA(close,{m})+0.000001*close)-1; R=ROC(close,{s}); OUT=(T-R)/(STD(ret,{m})+0.000001)"),
+
+    dict(cat="消息面防护", family="量价同步冲击", name="量价同步冲击_{n}_{k}_{v}",
+         grid=dict(n=[20, 30, 48], k=[1.5, 2.0, 2.5], v=[1.5, 2.0]),
+         formula="OUT=(ABS(ret)>{k}*STD(ret,{n}))*(volume>{v}*SMA(volume,{n}))"),
+    dict(cat="消息面防护", family="波动压缩扩张", name="波动压缩扩张_{s}_{n}_{k}",
+         grid=dict(s=[6, 12, 20], n=[30, 48, 72], k=[1.0, 1.5, 2.0]),
+         formula="OUT=(ATR(h,l,c,{s})>{k}*ATR(h,l,c,{n}))*(ABS(ret)>STD(ret,{n}))"),
+])
+
 
 def canonical(cat, tf, formula):
     text = re.sub(r"\s+", "", formula).lower()
@@ -158,7 +220,8 @@ def mine(db_path, data_dir, today):
         count = 0
         for c in pool:
             key = canonical(c["cat"], c["tf"], c["formula"])
-            if c["cat"] != cat or key in existing or key in seen_today or c["family"] in used_families:
+            if (c["cat"] != cat or c["family"] in PAUSED_FAMILIES or key in existing
+                    or key in seen_today or c["family"] in used_families):
                 continue
             try:
                 compiled = compile_formula(c["formula"], c["per_day"])
