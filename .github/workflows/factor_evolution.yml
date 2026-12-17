@@ -56,7 +56,7 @@ jobs:
           python scalp_shadow_validation.py
         timeout-minutes: 60
 
-      - name: update lifecycle and prune ten-day zombies when due
+      - name: update lifecycle and prune thirty-five-day zombies when due
         env:
           RUN_DATE: ${{ steps.date.outputs.date }}
         run: python factor_mining.py update --date "$RUN_DATE" --validation-csv "$FACTOR_IC_OUTPUT"

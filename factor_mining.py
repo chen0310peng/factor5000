@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""每日小规模表达式因子挖掘 + 生命周期管理 + 十天僵尸退出。
+"""每日小规模表达式因子挖掘 + 生命周期管理 + 三十五天僵尸退出。
 
 研究候选与生产上岗分离：挖到≠合格，合格≠自动替换生产池。退出采用软删除，
 从 runnable 剔除并保留 factors/lifecycle 历史，防止同一废公式反复入库。
@@ -22,6 +22,8 @@ from insert_wq101 import js_check
 
 # 每日覆盖全部20个未暂停机制；每机制最多1个，不靠同族参数堆积配额。
 DAILY_QUOTA = {"超短线": 5, "日内": 5, "波段": 5, "超跌超涨防护": 2, "消息面防护": 3}
+# 每35天检查一次，且候选须连续至少35个有效评估日不合格才软删除。
+PRUNE_DAYS = 35
 TFS = {
     "波段": [("4h", 6), ("1h", 24), ("1d", 1)],
     "日内": [("1h", 24), ("15m", 96)],
@@ -288,12 +290,13 @@ def update_lifecycle(db_path, data_dir, validation_csv, today):
                     "research_passed" if ok else "validation_failed", fid))
         changed += 1
     last_prune = db.execute("SELECT value FROM factor_evolution_meta WHERE key='last_prune_date'").fetchone()[0]
-    due = (dt.date.fromisoformat(today) - dt.date.fromisoformat(last_prune)).days >= 10
+    due = (dt.date.fromisoformat(today) - dt.date.fromisoformat(last_prune)).days >= PRUNE_DAYS
     retired = []
     if due:
         retired = [r[0] for r in db.execute("""SELECT id FROM factor_lifecycle
-                   WHERE status!='retired' AND evaluation_days>=10 AND consecutive_failures>=10""")]
-        reason = "连续至少10个有效评估日未通过隔离滚动验证"
+                   WHERE status!='retired' AND evaluation_days>=? AND consecutive_failures>=?""",
+                   (PRUNE_DAYS, PRUNE_DAYS))]
+        reason = f"连续至少{PRUNE_DAYS}个有效评估日未通过隔离滚动验证"
         db.executemany("""UPDATE factor_lifecycle SET status='retired',retired_at=?,retire_reason=? WHERE id=?""",
                        [(today, reason, fid) for fid in retired])
         db.executemany("DELETE FROM runnable WHERE id=?", [(fid,) for fid in retired])
@@ -301,10 +304,12 @@ def update_lifecycle(db_path, data_dir, validation_csv, today):
         db.execute("UPDATE factor_evolution_meta SET value=? WHERE key='last_prune_date'", (today,))
     db.commit()
     statuses = dict(db.execute("SELECT status,COUNT(*) FROM factor_lifecycle GROUP BY status"))
-    next_prune = (dt.date.fromisoformat(today) if due else dt.date.fromisoformat(last_prune)) + dt.timedelta(days=10)
+    next_prune = (dt.date.fromisoformat(today) if due else dt.date.fromisoformat(last_prune)) + dt.timedelta(days=PRUNE_DAYS)
     report = {"date": today, "action": "validate_and_prune", "evaluated_this_day": changed,
               "research_passed": len(passed), "research_failed": max(0, changed - len(passed)),
-              "prune_due": due, "retired_count": len(retired), "retired_ids": retired,
+              "prune_due": due, "prune_days": PRUNE_DAYS,
+              "min_evaluation_days": PRUNE_DAYS, "min_consecutive_failures": PRUNE_DAYS,
+              "retired_count": len(retired), "retired_ids": retired,
               "next_prune_date": next_prune.isoformat(), "lifecycle_counts": statuses,
               "deletion_mode": "soft_delete_keep_history", "production_promotion": False}
     write_report(Path(data_dir) / "evolution" / f"validation_{today}.json", report)

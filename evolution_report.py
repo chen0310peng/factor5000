@@ -222,7 +222,7 @@ def build_report(data_dir, date, job_status):
 本日有效评估：{esc(evaluated)}　未通过：{esc(failed)}<br>
 清退名单：{esc(retired_text)}<br>
 下次清理日：<span style="color:{GOLD};font-weight:700;">{esc(next_prune)}</span><br>
-<span style="color:{MUTED};font-size:12px;">规则：连续至少 10 个有效评估日不合格才软删除；合格一次清零连续失败。历史公式保留，防止重复挖掘。</span>
+<span style="color:{MUTED};font-size:12px;">规则：每 35 天清理一次，连续至少 35 个有效评估日不合格才软删除；合格一次清零连续失败。历史公式保留，防止重复挖掘。</span>
 </td></tr></table></td></tr>
 <tr><td style="padding:0 6px 10px;color:{MUTED};font-size:11px;line-height:1.7;">
 隔离约束：本任务不自动替换生产池，不修改开平仓或止盈止损。行情源可达性以当轮日志为准；OKX 一致性检查不等于独立双源验证。<br>
