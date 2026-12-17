@@ -20,6 +20,7 @@ jobs:
       ROBUST_VALIDATION: '1'
       FACTOR_OUTPUT: data/factor5000/evolution/selected_walk_forward.json
       FACTOR_IC_OUTPUT: data/factor5000/evolution/validation_all.csv
+      FACTOR_DIAGNOSTICS_OUTPUT: data/factor5000/evolution/diagnostics_all.csv
       FACTOR_SUMMARY_OUTPUT: data/factor5000/evolution/summary.txt
       MAIL_USER: ${{ secrets.MAIL_USER }}
       MAIL_PASS: ${{ secrets.MAIL_PASS }}

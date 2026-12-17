@@ -325,6 +325,9 @@ def ns_lift(alert, c, pd_):
     return float(big[m].mean()/base), int(m.sum()), float(base)
 
 def main():
+    # 隔离研究的拒绝诊断；不改变任何筛选条件。仅设置输出路径时记录。
+    diagnostics = []
+    diagnostics_output = os.environ.get("FACTOR_DIAGNOSTICS_OUTPUT", "")
     db = sqlite3.connect(os.path.join(DATA_DIR, "factors.db"))
     rows = db.execute("""SELECT f.id, f.cat, f.name, f.formula, f.tf, r.per_day
                          FROM factors f JOIN runnable r ON f.id = r.id""").fetchall()
@@ -466,21 +469,33 @@ def main():
                 "lift": None if np.isnan(lift) else round(lift,2),
                 "src": src_code}
 
-    def analyze_robust(fid, cat, name, formula, tf, pd_, hz):
+    def analyze_robust(fid, cat, name, formula, tf, pd_, hz, scope="native"):
         """三段扩张窗口验证；最终25%只在全部入选决定后生成只读报告。"""
+        def reject(reason, **details):
+            # 仅记录首个拒绝原因；返回None与旧流程完全一致。
+            if diagnostics_output:
+                diagnostics.append({
+                    "id": fid, "cat": cat, "name": name, "tf": tf, "scope": scope,
+                    "reason": reason, "details": json.dumps(details, ensure_ascii=False,
+                        default=lambda x: x.item() if isinstance(x, np.generic) else str(x)),
+                })
+            return None
+
         try:
             src_code = compile_formula(formula, pd_)
-        except Exception:
-            return None
-        if "TODZ(" in src_code: return None
+        except Exception as exc:
+            return reject("compile_error", error=type(exc).__name__)
+        if "TODZ(" in src_code: return reject("unsupported_todz")
         got = eval_one(src_code, tf, pd_)
-        if "bn" not in got or len(got["bn"]) < 2: return None
+        if "bn" not in got or len(got["bn"]) < 2:
+            return reject("data_or_formula_unavailable", sources=list(got))
         syms = ["BTCUSDT", "ETHUSDT"]
         layouts = {}
         for sym in syms:
             fac, env = got["bn"][sym]
             layout = walk_forward_slices(len(fac), hz)
-            if layout is None: return None
+            if layout is None:
+                return reject("insufficient_walk_forward_samples", sym=sym, samples=len(fac), horizon=hz)
             layouts[sym] = layout
 
         records, okx_ics = [], []
@@ -498,38 +513,54 @@ def main():
                 if cat in DIRECTION_CATS:
                     sp = trade_sim_robust(fac[tr0:tr1], c[tr0:tr1], pd_, +1)[0]
                     sm = trade_sim_robust(fac[tr0:tr1], c[tr0:tr1], pd_, -1)[0]
-                    if not np.isfinite(sp) or not np.isfinite(sm): return None
+                    if not np.isfinite(sp) or not np.isfinite(sm):
+                        return reject("train_simulation_invalid", fold=fold_i, sym=sym,
+                                      long_sharpe=sp, short_sharpe=sm)
                     d = 1 if sp >= sm else -1
                     sim = trade_sim_robust(fac[va0:va1], c[va0:va1], pd_, d)
                     ic, _ = spearman(fac[va0:va1], fwd[va0:va1], min_n=30)
                     if (not np.isfinite(ic) or ic*d <= 0 or not np.isfinite(sim[0])
                             or not np.isfinite(sim[2]) or sim[0] <= 0 or sim[2] <= 0):
-                        return None
+                        return reject("validation_ic_or_net_return_failed", fold=fold_i, sym=sym,
+                                      direction=d, ic=ic, sharpe=sim[0], pnl=sim[2],
+                                      completed_records=records)
                     rec = {"fold": fold_i, "sym": sym, "ic": ic, "sharpe": sim[0],
                            "win": sim[1], "pnl": sim[2]}
                 else:
                     train_ic, _ = spearman(fac[tr0:tr1], fwd[tr0:tr1], min_n=30)
-                    if not np.isfinite(train_ic) or train_ic == 0: return None
+                    if not np.isfinite(train_ic) or train_ic == 0:
+                        return reject("train_ic_invalid", fold=fold_i, sym=sym, train_ic=train_ic)
                     d = 1 if train_ic > 0 else -1
                     ic, _ = spearman(fac[va0:va1], fwd[va0:va1], min_n=30)
-                    if not np.isfinite(ic) or ic*d <= 0: return None
+                    if not np.isfinite(ic) or ic*d <= 0:
+                        return reject("validation_ic_wrong_direction", fold=fold_i, sym=sym,
+                                      direction=d, ic=ic, completed_records=records)
                     rec = {"fold": fold_i, "sym": sym, "ic": ic}
                     if cat == "超跌超涨防护":
-                        hit, _ = os_hit_rate(fac[va0:va1], c[va0:va1], pd_, d)
-                        if not np.isfinite(hit) or hit < 0.50: return None
+                        hit, hit_n = os_hit_rate(fac[va0:va1], c[va0:va1], pd_, d)
+                        if not np.isfinite(hit) or hit < 0.50:
+                            return reject("oversold_hit_below_050_or_insufficient", fold=fold_i,
+                                          sym=sym, hit=hit, samples=hit_n, completed_records=records)
                         rec["hit"] = hit
                     elif cat == "消息面防护":
-                        lift, _, _ = ns_lift(fac[va0:va1], c[va0:va1], pd_)
-                        if not np.isfinite(lift) or lift < 1.0: return None
+                        lift, lift_n, base = ns_lift(fac[va0:va1], c[va0:va1], pd_)
+                        if not np.isfinite(lift) or lift < 1.0:
+                            return reject("news_lift_below_1_or_insufficient", fold=fold_i,
+                                          sym=sym, lift=lift, samples=lift_n, baseline=base,
+                                          completed_records=records)
                         rec["lift"] = lift
                 fold_votes.append(d)
                 records.append(rec)
 
             # 同一fold双币、三个fold之间的方向都必须一致，不用少数服从多数。
-            if len(set(fold_votes)) != 1: return None
+            if len(set(fold_votes)) != 1:
+                return reject("same_fold_symbol_direction_conflict", fold=fold_i,
+                              votes=fold_votes, completed_records=records)
             fold_dir = fold_votes[0]
             if dir_ is None: dir_ = fold_dir
-            if fold_dir != dir_: return None
+            if fold_dir != dir_:
+                return reject("cross_fold_direction_conflict", fold=fold_i,
+                              expected=dir_, actual=fold_dir, completed_records=records)
 
             # OKX只能审核相同日历验证段，不能拿最近数据或最终测试期替代。
             if "okx" in got and len(got["okx"]) == 2:
@@ -549,9 +580,12 @@ def main():
                     oic, _ = spearman(ofac[idx], ofwd, min_n=30)
                     if np.isfinite(oic): okx_ics.append((oic, fold_dir))
 
-        if dir_ not in (-1, 1) or len(records) != 6: return None
+        if dir_ not in (-1, 1) or len(records) != 6:
+            return reject("incomplete_six_validation_records", direction=dir_, records=records)
         okx_ok = None if not okx_ics else all(np.sign(ic) == dir_ for ic, _ in okx_ics)
-        if okx_ok is False: return None       # 明确跨平台反向，不降权保留
+        if okx_ok is False:
+            return reject("okx_direction_conflict", direction=dir_, okx_ics=okx_ics,
+                          completed_records=records)  # 明确跨平台反向，不降权保留
         okx_note = "—" if not okx_ics else f"✓{len(okx_ics)}段/{np.mean([x[0] for x in okx_ics]):+.3f}"
 
         def avg(key):
@@ -559,7 +593,9 @@ def main():
             return float(np.mean(vals)) if vals else np.nan
 
         icV = avg("ic")
-        if not np.isfinite(icV) or icV*dir_ <= 0: return None
+        if not np.isfinite(icV) or icV*dir_ <= 0:
+            return reject("mean_validation_ic_wrong_direction", direction=dir_, ic=icV,
+                          completed_records=records)
         sharpeV, winV, pnlV = avg("sharpe"), avg("win"), avg("pnl")
         hitV, liftV = avg("hit"), avg("lift")
 
@@ -646,12 +682,24 @@ def main():
             if abs(r["icR"]) >= 0.002 or (r["lift"] is not None and r["lift"] >= 0.9): return "low"
         return None
 
-    def evaluate_candidate(fid, cat, name, formula, tf, pd_, hz):
-        analyzer = analyze_robust if ROBUST else analyze
-        r = analyzer(fid, cat, name, formula, tf, pd_, hz)
+    def evaluate_candidate(fid, cat, name, formula, tf, pd_, hz, scope="native"):
+        r = (analyze_robust(fid, cat, name, formula, tf, pd_, hz, scope) if ROBUST
+             else analyze(fid, cat, name, formula, tf, pd_, hz))
         if not r: return None
+
+        def post_reject(reason):
+            if ROBUST and diagnostics_output:
+                details = {k: r.get(k) for k in ("dir", "icV", "sharpeV", "pnlV", "hitV", "liftV", "okx")}
+                diagnostics.append({"id": fid, "cat": cat, "name": name, "tf": tf,
+                                    "scope": scope, "reason": reason,
+                                    "details": json.dumps(details, ensure_ascii=False)})
+            return None
+
         conf = robust_tier(r) if ROBUST else tier_of(r)
-        if not conf: return None
+        if not conf:
+            cons = (r.get("icV") or 0) * (r.get("dir") or 0)
+            return post_reject("validation_ic_below_0002" if ROBUST and cons < 0.002
+                               else "tier_threshold_failed")
         r["conf"] = conf
         if ROBUST:
             # 权重只来自验证IC与方向一致性；OKX不一致已在analyze中拒绝。
@@ -663,7 +711,7 @@ def main():
             if cat in DIRECTION_CATS and r["sharpe"] is not None and r["sharpe"] <= 0:
                 w *= 0.2                  # 旧生产逻辑原样保留
         r["w"] = round(w, 5)
-        if not np.isfinite(r["w"]) or r["w"] <= 0: return None
+        if not np.isfinite(r["w"]) or r["w"] <= 0: return post_reject("invalid_or_nonpositive_weight")
         return r
 
     results = []
@@ -703,13 +751,18 @@ def main():
     sc_results = []
     for fid, name, formula, tf, pd_ in sc_cands:
         hz = max(1, pd_//48)
-        r = evaluate_candidate(fid, "超短线", name, formula, tf, pd_, hz)
+        r = evaluate_candidate(fid, "超短线", name, formula, tf, pd_, hz, scope="sc15")
         if r: sc_results.append(r)
     print(f"超短线动态池: {len(sc_results)}", flush=True)
     results.extend(sc_results)
 
     pd.DataFrame([{k: v for k, v in r.items() if k != "src"} for r in results]).to_csv(
         FACTOR_IC_OUTPUT, index=False, encoding="utf-8-sig")
+    if diagnostics_output:
+        os.makedirs(os.path.dirname(diagnostics_output), exist_ok=True)
+        pd.DataFrame(diagnostics, columns=["id", "cat", "name", "tf", "scope", "reason", "details"]).to_csv(
+            diagnostics_output, index=False, encoding="utf-8-sig")
+        print(f"拒绝诊断已保存: {diagnostics_output}（{len(diagnostics)}条）", flush=True)
 
     # ===== 去同质化选拔（2026-08-31 新增） =====
     # 背景：波段池曾 90/100 全是"ROC动量_Xbar_平滑Y"参数变体——本质是同一信号复制90份，
