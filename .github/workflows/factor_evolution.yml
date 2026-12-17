@@ -48,6 +48,14 @@ jobs:
         run: python dynamic_factor_select.py --refresh
         timeout-minutes: 180
 
+      - name: evaluate native scalp candidates with matched holding rules
+        id: scalp_shadow
+        continue-on-error: true
+        run: |
+          rm -f data/factor5000/evolution/scalp_shadow.csv data/factor5000/evolution/scalp_shadow_summary.json
+          python scalp_shadow_validation.py
+        timeout-minutes: 60
+
       - name: update lifecycle and prune ten-day zombies when due
         env:
           RUN_DATE: ${{ steps.date.outputs.date }}
