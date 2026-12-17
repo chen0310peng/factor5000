@@ -39,7 +39,7 @@ jobs:
         id: date
         run: echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
 
-      - name: mine twelve diverse research candidates
+      - name: mine twenty diverse research candidates
         env:
           RUN_DATE: ${{ steps.date.outputs.date }}
         run: python factor_mining.py mine --date "$RUN_DATE"

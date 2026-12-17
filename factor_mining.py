@@ -20,7 +20,8 @@ from pathlib import Path
 from dsl import compile_formula
 from insert_wq101 import js_check
 
-DAILY_QUOTA = {"超短线": 4, "日内": 3, "波段": 3, "超跌超涨防护": 1, "消息面防护": 1}
+# 每日覆盖全部20个未暂停机制；每机制最多1个，不靠同族参数堆积配额。
+DAILY_QUOTA = {"超短线": 5, "日内": 5, "波段": 5, "超跌超涨防护": 2, "消息面防护": 3}
 TFS = {
     "波段": [("4h", 6), ("1h", 24), ("1d", 1)],
     "日内": [("1h", 24), ("15m", 96)],

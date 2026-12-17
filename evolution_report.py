@@ -14,6 +14,8 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
+from factor_mining import HYPOTHESES, PAUSED_FAMILIES
+
 BG = "#07111f"
 CARD = "#101d2e"
 BORDER = "#22334a"
@@ -135,10 +137,17 @@ def build_report(data_dir, date, job_status):
 
     category_order = ["超短线", "日内", "波段", "超跌超涨防护", "消息面防护"]
     by_category = mine.get("by_category") or {}
+    active_by_category = Counter(h["cat"] for h in HYPOTHESES
+                                 if f'EV/{h["family"]}' not in PAUSED_FAMILIES)
+    covered_by_category = Counter(row[1] for row in factors)
+    active_total = sum(active_by_category.values())
+    covered_total = sum(covered_by_category.values()) if mine else None
+    coverage_pct = f'{covered_total / active_total * 100:.0f}%' if covered_total is not None and active_total else "—"
     category_cells = "".join(
         f'<tr><td style="padding:6px 9px;color:{TEXT};">{esc(cat)}</td>'
         f'<td style="padding:6px 9px;text-align:right;color:{BLUE};font-weight:700;">'
-        f'{esc(by_category.get(cat, 0 if mine else "—"))}</td></tr>'
+        f'{esc(by_category.get(cat, 0))} 个<br><span style="color:{MUTED};font-size:10px;font-weight:400;">'
+        f'机制 {covered_by_category.get(cat, 0)}/{active_by_category.get(cat, 0)}</span></td></tr>'
         for cat in category_order
     ) if mine else f'<tr><td style="padding:8px;color:{MUTED};">未生成本日挖掘报告</td></tr>'
 
@@ -199,7 +208,8 @@ def build_report(data_dir, date, job_status):
 </table></td></tr>
 {scalp_shadow_section(shadow)}
 <tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">① 今日挖掘配额</td></tr>
-<tr><td style="padding:0 6px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="background:{CARD};border:1px solid {BORDER};border-radius:10px;">{category_cells}</table></td></tr>
+<tr><td style="padding:0 6px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="background:{CARD};border:1px solid {BORDER};border-radius:10px;">{category_cells}</table>
+<div style="padding:7px 10px 0;color:{MUTED};font-size:11px;">机制覆盖：<span style="color:{BLUE};font-weight:700;">{esc(covered_total) if covered_total is not None else "—"}/{active_total} · {coverage_pct}</span>　每机制每天最多1个，不用同族参数凑数。</div></td></tr>
 <tr><td style="padding:3px 6px 6px;color:{TEXT};font-size:15px;font-weight:750;">② 新因子逐条结果</td></tr>
 <tr><td style="padding:0 6px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="background:{CARD};border:1px solid {BORDER};border-radius:10px;">
 <tr><td style="padding:6px;color:{MUTED};font-size:10px;">ID</td><td style="padding:6px;color:{MUTED};font-size:10px;">类别/周期</td><td style="padding:6px;color:{MUTED};font-size:10px;">机制</td><td style="padding:6px;color:{MUTED};font-size:10px;text-align:right;">状态</td></tr>
