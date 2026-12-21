@@ -1,94 +1,86 @@
 {
- "generated_at": "2026-12-14 14:57",
+ "generated_at": "2026-12-21 06:22",
  "params_locked": {
   "W": 7,
   "ge": 0.9
  },
- "baseline_60d": -0.92,
- "current_params_60d": -1.48,
+ "baseline_60d": -1.86,
+ "current_params_60d": 0.03,
  "grid": [
   {
    "W": 3,
    "ge": 0.7,
-   "total": -1.18,
+   "total": -2.35,
    "improved": false
   },
   {
    "W": 3,
    "ge": 0.9,
-   "total": -1.19,
-   "improved": false
+   "total": -1.66,
+   "improved": true
   },
   {
    "W": 3,
    "ge": 1.1,
-   "total": -0.92,
+   "total": -1.86,
    "improved": false
   },
   {
    "W": 5,
    "ge": 0.7,
-   "total": -1.24,
-   "improved": false
+   "total": -1.69,
+   "improved": true
   },
   {
    "W": 5,
    "ge": 0.9,
-   "total": -0.83,
+   "total": -0.67,
    "improved": true
   },
   {
    "W": 5,
    "ge": 1.1,
-   "total": -0.8,
-   "improved": true
+   "total": -2.11,
+   "improved": false
   },
   {
    "W": 7,
    "ge": 0.7,
-   "total": -0.91,
+   "total": -1.22,
    "improved": true
   },
   {
    "W": 7,
    "ge": 0.9,
-   "total": -1.48,
-   "improved": false
+   "total": 0.03,
+   "improved": true
   },
   {
    "W": 7,
    "ge": 1.1,
-   "total": -0.8,
-   "improved": true
+   "total": -2.62,
+   "improved": false
   },
   {
    "W": 10,
    "ge": 0.7,
+   "total": -1.45,
+   "improved": true
+  },
+  {
+   "W": 10,
+   "ge": 0.9,
    "total": -1.02,
-   "improved": false
-  },
-  {
-   "W": 10,
-   "ge": 0.9,
-   "total": -2.02,
-   "improved": false
+   "improved": true
   },
   {
    "W": 10,
    "ge": 1.1,
-   "total": -1.14,
+   "total": -2.37,
    "improved": false
   }
  ],
  "history": [
-  {
-   "week": "2026-09-28",
-   "pool": "2026-09-28 05:37",
-   "baseline": 0.0,
-   "current_params": 0.0,
-   "current_improved": false,
-   "grid_improved": 0
-  },
   {
    "week": "2026-10-05",
    "pool": "2026-10-05 05:55",
@@ -176,6 +168,14 @@
    "current_params": -1.48,
    "current_improved": false,
    "grid_improved": 4
+  },
+  {
+   "week": "2026-12-21",
+   "pool": "2026-12-21 05:55",
+   "baseline": -1.86,
+   "current_params": 0.03,
+   "current_improved": true,
+   "grid_improved": 7
   }
  ],
  "review_needed": false,
