@@ -2166,10 +2166,36 @@ def save_state(path, state):
         json.dump(state, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
 
+DISCORD_SIGNAL_PREFIXES = ("🧭", "🔒", "🚧", "🚫", "🕐", "📉", "🧯")
+
+def signal_zone(state, mode, sym):
+    return (state.get("arm") or {}).get(f"{mode}:{sym}_z")
+
+def capture_discord_signal(state, before_zone, mode, code, sym, score, price, related_events, output):
+    """只在进入多/空信号区时记录一条，避免每 5 分钟重复推送同一信号。"""
+    after_zone = signal_zone(state, code, sym)
+    changed = after_zone in ("LONG", "SHORT") and after_zone != before_zone
+    fallback = next((e for e in related_events if e.startswith(DISCORD_SIGNAL_PREFIXES)), None)
+    if not changed and fallback is None:
+        return
+    zone = after_zone if changed else None
+    if zone:
+        direction = "多" if zone == "LONG" else "空"
+    else:
+        direction = "多" if (f"{mode}多" in fallback or "开多" in fallback) else "空"
+    meaningful = [e for e in related_events if not e.startswith("🔮")]
+    output.append({
+        "kind": "signal", "symbol": sym, "mode": mode, "direction": direction,
+        "score": round(float(score), 4), "price": float(price),
+        "outcome": meaningful[-1] if meaningful else "信号已出现，本轮未产生开仓事件",
+        "text": fallback or "",
+    })
+
 def run(state_path=STATE_PATH, select_path=SELECT_PATH):
     print(f"=== live_engine {bj_str()} ===", flush=True)
     state = load_state(state_path)
     events = []
+    discord_signals = []
     # 1) 因子池
     try:
         with open(select_path, encoding="utf-8") as f:
@@ -2239,7 +2265,11 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             snap4 = struct_snap(bn[k].get("h4"), sig["price"])
             had_sw_pos = bool(state.get("positions", {}).get(k))
             sw_trade_n = len(state.get("trades", []))
+            sw_before = signal_zone(state, "SW", k)
+            sw_event_start = len(events)
             trade_engine(k, sig, state, gate, DYNC, events, snap=snap4, h4=bn[k].get("h4"))
+            capture_discord_signal(state, sw_before, "波段", "SW", k, sig["finalPos"], sig["price"],
+                                   events[sw_event_start:], discord_signals)
             sw_real_id = (state["trades"][-1].get("id")
                           if len(state.get("trades", [])) > sw_trade_n else None)
             sw_trend_shadow(k, bn[k].get("h4"), sig, state, events,
@@ -2253,7 +2283,11 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             igate = intra_regime_gate(k, bn[k], DYNC) if k in DYNC else {"blocked": False, "pnl": None}
             isig = compute_intraday(bn[k], k, state)
             snap1 = struct_snap(bn[k].get("k1h"), isig["price"])
+            id_before = signal_zone(state, "ID", k)
+            id_event_start = len(events)
             trade_engine_intra(k, isig, state, gate, igate, events, snap=snap1)
+            capture_discord_signal(state, id_before, "日内", "ID", k, isig["sig"], isig["price"],
+                                   events[id_event_start:], discord_signals)
             idalt_update(k, bn[k].get("k1h"), state, events)   # 日内离场影子（止盈1.4R+巡航对照）
             idtshadow_update(k, bn[k].get("h4"), state, events)
             print(f"{k} 日内: sig={isig['sig']:+.2f} 持仓={'有' if state['positions_intra'].get(k) else '无'}"
@@ -2265,7 +2299,11 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             sc_gate = scalp_regime_gate(k, DYNC)
             dyn_sc = (DYNC.get(k, {}).get("sc") or {}).get("score") if DYNC else None
             ssig = compute_scalp(bn[k], dyn_sc)
+            sc_before = signal_zone(state, "SC", k)
+            sc_event_start = len(events)
             trade_engine_scalp(k, ssig, state, gate, sc_gate, DEFG.get(k), events)
+            capture_discord_signal(state, sc_before, "超短线", "SC", k, ssig["ssig"], ssig["price"],
+                                   events[sc_event_start:], discord_signals)
             mshadow_update(k, bn[k].get("k5", []), state, events)
             lockshadow_update(k, bn[k].get("k5", []), state, events)   # 双底线锁盈影子（2026-11-01）
             pbshadow_update(k, bn[k].get("k5", []), state, events)   # 回调影子持仓推进（2026-10-12）
@@ -2307,6 +2345,13 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
     if trade_evs:
         with open("data/live_events_pending.txt", "w", encoding="utf-8") as f:
             f.write("\n".join(trade_evs))
+    # Discord 使用独立队列，不改变原有邮件范围；补齐补仓、反向/回调开仓与止损移动事件。
+    DISCORD_TRADE_ICONS = TRADE_ICONS + ("➕", "🔁", "🌊", "🪜", "⏸")
+    discord_trade_evs = [e for e in events if e.startswith(DISCORD_TRADE_ICONS)]
+    if discord_signals or discord_trade_evs:
+        payload = {"generated_at": bj_str(), "signals": discord_signals, "events": discord_trade_evs}
+        with open("data/discord_events_pending.json", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
     return 0
 
 if __name__ == "__main__":

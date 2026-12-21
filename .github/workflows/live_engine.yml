@@ -26,6 +26,10 @@ jobs:
       MAIL_USER: ${{ secrets.MAIL_USER }}
       MAIL_PASS: ${{ secrets.MAIL_PASS }}
       MAIL_TO: ${{ secrets.MAIL_TO }}
+      DISCORD_WEBHOOK_BTC: ${{ secrets.DISCORD_WEBHOOK_BTC }}
+      DISCORD_WEBHOOK_ETH: ${{ secrets.DISCORD_WEBHOOK_ETH }}
+      DISCORD_WEBHOOK_ORDERS: ${{ secrets.DISCORD_WEBHOOK_ORDERS }}
+      DISCORD_WEBHOOK_RISK: ${{ secrets.DISCORD_WEBHOOK_RISK }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,6 +47,10 @@ jobs:
           for i in $(seq 1 60); do
             echo "===== 第 $i 轮 $(date -u +'%m-%d %H:%M:%S') ====="
             python live_engine.py || true
+            if [ -f data/discord_events_pending.json ]; then
+              python discord_notify.py || true
+              rm -f data/discord_events_pending.json
+            fi
             git add data/live_state.json
             git diff --cached --quiet || git commit -m "live state $(date -u +'%m-%d %H:%M')" || true
             git pull --rebase origin main || true
