@@ -89,6 +89,13 @@ SC_STALL_MIN  = 10      # 盈利停滞观察窗（分钟）
 SC_STALL_STEP = 0.2     # "明显利润"阈值：浮盈峰值需再涨0.2×ATR5才重置计时
 SC_HOLD_MIN   = 60      # 超短线限时（2026-09-28 用户定案改回60分钟：9-18~27二十五笔回测 60>45 约+0.8pp）
 
+# —— 超短线补仓 P0（2026-12-21）：首单规则不变，真实自动补仓暂停 ——
+# 近期补仓样本不足以为永久删除定论，因此同时保留 ALWAYS / CONDITIONAL 两条完整影子；
+# 真实不补仓是第三组。条件组只在首次触及补价位时评估，失败后本回合不再追补。
+SC_REAL_ADD_ON = False
+SC_ADD_SHADOW_ON = True
+SC_EXEC_LOG_MAX = 1500
+
 # —— 反向单（2026-09-28 用户定案：可以开，但严格拦截把握低的） ——
 # 逆势信号被趋势过滤器拦截时：把握高（4h趋势强度≥REV_TSTR_MIN×ATR）→ 顺趋势反向开，半仓+过追单检查；
 # 把握低 → 严格只拦不开，继续记 🔮影子 供对照
@@ -1444,11 +1451,31 @@ def compute_scalp(d, dyn_sc):
     tr4 = [h4h[0]-h4l[0]] + [max(h4h[i]-h4l[i], abs(h4h[i]-c4[i-1]), abs(h4l[i]-c4[i-1])) for i in range(1, len(c4))]
     atr4v = mean(tr4[-14:])
     t_str = (c4[-1]-ema4[-1])/(atr4v or 1e-9)
-    return {"ssig": ssig, "atr5": atr5, "price": float(c[-1]), "tStr": t_str,
+    signal_price = float(c[-1])
+    exec_price = float(d.get("now") or signal_price)
+    return {"ssig": ssig, "atr5": atr5, "price": exec_price, "signalPrice": signal_price,
+            "execSource": "ticker" if d.get("now") else "k5_close", "tStr": t_str,
             "trending": abs(t_str) > 1.5, "trendDir": (1 if t_str > 0 else -1),
             "hi": h.tolist(), "lo": l.tolist(),
             "zVwap": float(z_vwap), "ema20": float(ema20[-1]),
             "lastBull": bool(c[-1] > o[-1])}
+
+def scalp_execution_log(state, sym, ss):
+    """记录闭合K线信号价与本轮实际执行价的差异，不用止损价伪造成交价。"""
+    signal_px = float(ss.get("signalPrice") or ss["price"])
+    exec_px = float(ss["price"])
+    log = state.setdefault("sc_exec_log", [])
+    log.append({"t": now_ms(), "sym": sym, "signalPx": signal_px, "execPx": exec_px,
+                "diffBp": round((exec_px/signal_px-1)*10000, 6) if signal_px else None,
+                "src": ss.get("execSource", "unknown"), "sig": round(float(ss["ssig"]), 6)})
+    state["sc_exec_log"] = log[-SC_EXEC_LOG_MAX:]
+
+def scalp_dir_threshold(sym, ss, defg, direction):
+    """超短某方向当前入场阈值；真实开仓和条件补仓影子共用同一口径。"""
+    th = 1.5 if (defg or {}).get("highVol") else 1.2
+    if sym == "ETH": th = max(th, 1.35)
+    if direction > 0 and ss.get("tStr", 0) < 0: th = max(th, 1.5)
+    return th
 
 def scalp_regime_gate(sym, dync):
     """移植 scalpRegimeGate：sc动态池近7日模拟（|S|≥1.2进、反向1.2或60分钟出、万4费），亏损且≥5笔→暂停"""
@@ -1586,9 +1613,144 @@ def lockshadow_update(sym, k5, state, events):
                         lk = a["entry"]+d*max(SC_LS_LOCK_A*a["A"], SC_LS_FEE_FLOOR*a["entry"])
                         a["stop"] = max(a["stop"], lk) if d > 0 else min(a["stop"], lk)
 
-def mshadow_place(state, sym, d, px, A, real_id, events=None):
+# ===================== 超短补仓三组对照影子（2026-12-21 P0） =====================
+# 真实首单照常但不补仓；这里用相同ticker和信号同步跟踪 ALWAYS / CONDITIONAL。
+# 首手标准化为1、补仓0.7，规避真实仓位倍率差异；净收益均按首手百分比，不复利。
+def addshadow_place(state, sym, d, px, A, real_id, events=None,
+                    entry_th=None, high_vol=False, signal_price=None, exec_source="ticker"):
+    if not SC_ADD_SHADOW_ON or not A or A <= 0: return
+    sh = state.setdefault("sc_add_shadow", {"active": [], "done": []})
+    if any(a.get("realId") == real_id for a in sh["active"]): return
+    ts = now_ms()
+    for mode in ("SC_ADD_ALWAYS", "SC_ADD_CONDITIONAL"):
+        sh["active"].append({
+            "sym": sym, "dir": d, "mode": mode, "realId": real_id,
+            "initialEntry": px, "entry": px, "A": A, "fillTs": ts,
+            "signalPrice": signal_price if signal_price is not None else px,
+            "execSource": exec_source, "entryTh": entry_th, "highVolAtEntry": bool(high_vol),
+            "stop": px-d*1.5*A, "stopInitial": px-d*1.5*A, "add": px-d*1.0*A,
+            "tp1": px+d*1.0*A, "tp2": px+d*2*A, "tp3": px+d*3*A,
+            "size": 1.0, "addSize": 0.7, "realized": 0.0,
+            "fee": FEE_TAKER, "turnover": 1.0, "slip2": 0.02, "slip5": 0.05,
+            "feeLegs": [{"leg": "开仓", "size": 1.0, "price": px, "feePct": FEE_TAKER}],
+            "addDone": False, "addEvaluated": False, "addSkipReason": None,
+            "tp1Done": False, "tp2Done": False,
+            "peakMfe": 0.0, "lastImproveTs": ts})
+    if events is not None:
+        events.append(f'🔮补仓对照影子 {sym} {"多" if d > 0 else "空"} 建仓 @ ${px:,.1f}'
+                      f'｜ALWAYS=触及补价位必补｜CONDITIONAL=首次触及才检查同向信号/当前阈值/非高波动'
+                      f'｜真实不补仓为第三组｜实盘#{real_id}')
+
+def _addshadow_fill(a, px, frac, leg):
+    d = a["dir"]
+    a["realized"] += frac*((px/a["entry"]-1)*d*100)
+    a["fee"] += frac*FEE_TAKER
+    a["turnover"] += frac
+    a["slip2"] += frac*0.02
+    a["slip5"] += frac*0.05
+    a["feeLegs"].append({"leg": leg, "size": round(frac, 6), "price": px,
+                         "feePct": round(frac*FEE_TAKER, 6)})
+    a["size"] -= frac
+
+def _addshadow_finish(sh, a, exit_px, reason, ts, events):
+    _addshadow_fill(a, exit_px, a["size"], reason)
+    net = a["realized"]-a["fee"]
+    rec = {"sym": a["sym"], "dir": a["dir"], "mode": a["mode"], "realId": a.get("realId"),
+           "entry": a["initialEntry"], "averageEntry": a["entry"], "exit": exit_px,
+           "reason": reason, "gross": round(a["realized"], 6), "fee": round(a["fee"], 6),
+           "net": round(net, 6), "netSlip2": round(net-a["slip2"], 6),
+           "netSlip5": round(net-a["slip5"], 6), "turnover": round(a["turnover"], 6),
+           "feeLegs": a["feeLegs"], "addDone": a["addDone"],
+           "addEvaluated": a["addEvaluated"], "addSkipReason": a.get("addSkipReason"),
+           "addSignal": a.get("addSignal"), "addThreshold": a.get("addThreshold"),
+           "addHighVol": a.get("addHighVol"), "addEvalTs": a.get("addEvalTs"),
+           "entryTh": a.get("entryTh"), "signalPrice": a.get("signalPrice"),
+           "execSource": a.get("execSource"),
+           "tp1Done": a["tp1Done"], "tp2Done": a["tp2Done"],
+           "postTp1Stop": bool(a["tp1Done"] and reason == "触发止损"),
+           "fillTs": a["fillTs"], "exitTs": ts,
+           "holdMinutes": round((ts-a["fillTs"])/60000, 3)}
+    sh["done"].append(rec); sh["done"] = sh["done"][-600:]
+    events.append(f'🔮补仓影子[{a["mode"]}] {a["sym"]} {"多" if a["dir"] > 0 else "空"} {reason}'
+                  f' @ ${exit_px:,.1f}｜毛{a["realized"]:+.3f}% 费-{a["fee"]:.3f}% 净{net:+.3f}%'
+                  f'｜滑点2/5bp后{rec["netSlip2"]:+.3f}/{rec["netSlip5"]:+.3f}%'
+                  f'｜补仓={"是" if a["addDone"] else "否"}｜实盘#{a.get("realId")}')
+    sh["active"].remove(a)
+
+def addshadow_update(sym, ss, state, defg, events):
+    """用与真实引擎相同的ticker逐tick推进；条件组首次触及补价位只评估一次。"""
+    if not SC_ADD_SHADOW_ON: return
+    sh = state.setdefault("sc_add_shadow", {"active": [], "done": []})
+    P, S, ts = ss["price"], ss["ssig"], now_ms()
+    high_vol = bool((defg or {}).get("highVol"))
+    for a in list(sh["active"]):
+        if a["sym"] != sym: continue
+        d = a["dir"]
+        hit_dn = lambda lv: P <= lv if d > 0 else P >= lv
+        hit_up = lambda lv: P >= lv if d > 0 else P <= lv
+        mfe = (P/a["entry"]-1)*d
+        step = SC_STALL_STEP*a["A"]/a["entry"]
+        if mfe > a.get("peakMfe", 0.0)+step:
+            a["peakMfe"] = mfe; a["lastImproveTs"] = ts
+        stall = (SC_STALL_ON and mfe > SC_FEE_RT
+                 and ts-a.get("lastImproveTs", a["fillTs"]) > SC_STALL_MIN*60000)
+        reason = None
+        if hit_dn(a["stop"]): reason = "触发止损"
+        elif hit_up(a["tp3"]): reason = "止盈3清仓"
+        elif ts-a["fillTs"] >= SC_HOLD_MIN*60000: reason = f"超短线限时{SC_HOLD_MIN}分钟到点平仓"
+        elif stall: reason = f"利润巡航评估：盈利停滞{SC_STALL_MIN}分钟，平仓保护利润"
+        elif (1 if S > 0 else -1) == -d and abs(S) >= 0.6: reason = "超短线信号反转"
+        if reason:
+            _addshadow_finish(sh, a, P, reason, ts, events)
+            continue
+        if not a["tp1Done"] and hit_up(a["tp1"]):
+            _addshadow_fill(a, P, a["size"]/2, "止盈1")
+            a["tp1Done"] = True; a["stop"] = a["entry"]*(1+d*0.001)
+        if a["tp1Done"] and not a["tp2Done"] and hit_up(a["tp2"]):
+            _addshadow_fill(a, P, a["size"]/2, "止盈2")
+            a["tp2Done"] = True; a["stop"] = a["tp1"]
+        if not a["addDone"] and not a["addEvaluated"] and hit_dn(a["add"]):
+            a["addEvaluated"] = True
+            a["addEvalTs"] = ts; a["addSignal"] = S; a["addHighVol"] = high_vol
+            allow = True
+            if a["mode"] == "SC_ADD_CONDITIONAL":
+                sig_dir = 1 if S > 0 else (-1 if S < 0 else 0)
+                th = scalp_dir_threshold(sym, ss, defg, d)
+                a["addThreshold"] = th
+                failed = []
+                if sig_dir != d: failed.append(f"信号方向不一致(S={S:+.2f})")
+                elif abs(S) < th: failed.append(f"信号{abs(S):.2f}<当前入场阈值{th:.2f}")
+                if high_vol: failed.append("当前高波动")
+                allow = not failed
+                if not allow: a["addSkipReason"] = "；".join(failed)
+            if not allow:
+                events.append(f'🔮条件补仓影子 {sym} 首次触及补价位但跳过：{a["addSkipReason"]}'
+                              f'｜本回合不再追补｜实盘#{a.get("realId")}')
+                continue
+            new_size = a["size"]+a["addSize"]
+            a["entry"] = (a["entry"]*a["size"]+P*a["addSize"])/new_size
+            a["size"] = new_size; a["addDone"] = True
+            a["fee"] += a["addSize"]*FEE_TAKER
+            a["turnover"] += a["addSize"]
+            a["slip2"] += a["addSize"]*0.02; a["slip5"] += a["addSize"]*0.05
+            a["feeLegs"].append({"leg": "补仓", "size": a["addSize"], "price": P,
+                                 "feePct": round(a["addSize"]*FEE_TAKER, 6)})
+            events.append(f'🔮补仓影子[{a["mode"]}] {sym} 补仓0.7 @ ${P:,.1f}'
+                          f'，均价 ${a["entry"]:,.1f}｜实盘#{a.get("realId")}')
+
+def mshadow_place(state, sym, d, px, A, real_id, events=None,
+                  entry_th=None, high_vol=False, signal_price=None, exec_source="ticker"):
+    signal_price = signal_price if signal_price is not None else px
+    trade = next((t for t in reversed(state.get("trades", [])) if t.get("id") == real_id), None)
+    if trade is not None:
+        trade["entrySignalPrice"] = signal_price
+        trade["entryExecGapBp"] = round((px/signal_price-1)*10000, 6) if signal_price else None
+        trade["execSource"] = exec_source
+        trade["realAddEnabled"] = SC_REAL_ADD_ON
     note = lockshadow_place(state, sym, d, px, A, real_id)
     if note and events is not None: events.append(note)
+    addshadow_place(state, sym, d, px, A, real_id, events, entry_th, high_vol,
+                    signal_price, exec_source)
     if not SC_MAKER_SHADOW: return
     sh = state.setdefault("sc_mshadow", {"pending": [], "active": [], "done": []})
     if len(sh["pending"]) >= 20: return
@@ -1894,19 +2056,15 @@ def idtshadow_update(sym, h4, state, events):
             a["stop"] = a["entry"]
 
 def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
-    """移植 tradeEngineScalp：第一手10%+跌1×ATR5补7%，止损-1.5×ATR5，三档止盈+1/+2/+3×ATR5，限时45分钟（2026-09-23 起），利润巡航评估系统护航"""
+    """超短首手10%；真实补仓由SC_REAL_ADD_ON控制（当前暂停），止损1.5×ATR5、三档止盈、60分钟限时与利润巡航。"""
     pos = state.setdefault("positions_scalp", {})
     trades = state.setdefault("trades", [])
     P, A, S = ss["price"], ss["atr5"], ss["ssig"]
     cur = norm_pos(pos.get(sym))
     pos[sym] = cur
-    th = 1.5 if (defg or {}).get("highVol") else 1.2
-    # ① ETH 门槛上调（2026-10-14 账本分析定案）：ETH 超短近7日胜率39%/PF1.05 边际单太多（BTC PF2.41），
-    #    静态信号重放验证 1.35 档砍 27% 交易数且均亏不恶化
-    if sym == "ETH": th = max(th, 1.35)
-    # ② 多单软降权（同日定案）：4h 趋势偏空（tStr<0）时多单门槛升至 1.5——
-    #    趋势过滤器只拦 |tStr|>1.5 的单边，弱下跌区多单全灭（近7日 0/4，-0.62%）
-    th_l = max(th, 1.5) if ss.get("tStr", 0) < 0 else th
+    # ETH最低1.35；4h偏空时多单最低1.5；高波动最低1.5。条件补仓影子复用同一函数。
+    th = scalp_dir_threshold(sym, ss, defg, -1)
+    th_l = scalp_dir_threshold(sym, ss, defg, 1)
     zone = "LONG" if S >= th_l else ("SHORT" if S <= -th else "FLAT")
     arm_update(state, "SC", sym, zone, 1 if zone == "LONG" else -1, P, cur is not None)
     FIRST, ADD = 10, 7
@@ -1964,7 +2122,11 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                     events.append(f'🔁超短线·反向开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                                   f'｜逆势信号被拦+强趋势{ss["tStr"]:+.1f}×ATR｜半仓｜限时{SC_HOLD_MIN}分钟'
                                   + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
-                    mshadow_place(state, sym, td, P, A, trades[-1]["id"], events)
+                    mshadow_place(state, sym, td, P, A, trades[-1]["id"], events,
+                              entry_th=scalp_dir_threshold(sym, ss, defg, td),
+                              high_vol=bool((defg or {}).get("highVol")),
+                              signal_price=ss.get("signalPrice", P),
+                              exec_source=ss.get("execSource", "unknown"))
                 else:
                     events.append(f'🕐 {sym} 反向开单价位已延伸 {cg2["ext"]:.1f}×ATR5 → 不追单，'
                                   f'{"回落至" if td > 0 else "反弹至"} ${cg2["waitLv"]:,.1f} 再评估')
@@ -1993,7 +2155,11 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                         events.append(f'🔁超短线·顺势补位开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                                       f'｜逆势信号被拦+中趋势{ss["tStr"]:+.1f}×ATR｜¼仓试单｜限时{SC_HOLD_MIN}分钟'
                                       + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
-                        mshadow_place(state, sym, td, P, A, trades[-1]["id"], events)
+                        mshadow_place(state, sym, td, P, A, trades[-1]["id"], events,
+                              entry_th=scalp_dir_threshold(sym, ss, defg, td),
+                              high_vol=bool((defg or {}).get("highVol")),
+                              signal_price=ss.get("signalPrice", P),
+                              exec_source=ss.get("execSource", "unknown"))
                     else:
                         events.append(f'🕐 {sym} 顺势补位价位已延伸 {cg3["ext"]:.1f}×ATR5 → 不追单，'
                                       f'{"回落至" if td > 0 else "反弹至"} ${cg3["waitLv"]:,.1f} 再评估')
@@ -2041,10 +2207,15 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                "status": "持仓中", "exitPrice": None, "exitTime": None,
                                "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2)})
                 events.append(f'🔥超短线开{"多" if dir0 > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
-                              f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%｜限时{SC_HOLD_MIN}分钟'
-                              + ct_note
+                              + (f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%' if SC_REAL_ADD_ON
+                                 else f'｜真实补仓暂停｜补位仅影子 ${cur["add"]:,.1f}')
+                              + f'｜限时{SC_HOLD_MIN}分钟' + ct_note
                               + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
-                mshadow_place(state, sym, dir0, P, A, trades[-1]["id"], events)
+                mshadow_place(state, sym, dir0, P, A, trades[-1]["id"], events,
+                              entry_th=scalp_dir_threshold(sym, ss, defg, dir0),
+                              high_vol=bool((defg or {}).get("highVol")),
+                              signal_price=ss.get("signalPrice", P),
+                              exec_source=ss.get("execSource", "unknown"))
         # —— 顺势回调通道（2026-09-22）：4h单边市里只拦逆势单却从不顺势开 → 全天零开单的根因。
         #    规则：趋势方向上，5m回踩日内VWAP/EMA20（短线超卖/超买）且最新K线企稳时开第一手 ——
         if (pos.get(sym) is None and SC_PULLBACK_ON and ss.get("trending")
@@ -2082,9 +2253,16 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                    "status": "持仓中", "exitPrice": None, "exitTime": None,
                                    "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2)})
                     events.append(f'🌊超短线·顺势回调开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
-                                  f'｜{note}｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%｜限时{SC_HOLD_MIN}分钟'
+                                  + f'｜{note}'
+                                  + (f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%' if SC_REAL_ADD_ON
+                                     else f'｜真实补仓暂停｜补位仅影子 ${cur["add"]:,.1f}')
+                                  + f'｜限时{SC_HOLD_MIN}分钟'
                                   + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
-                    mshadow_place(state, sym, td, P, A, trades[-1]["id"], events)
+                    mshadow_place(state, sym, td, P, A, trades[-1]["id"], events,
+                              entry_th=scalp_dir_threshold(sym, ss, defg, td),
+                              high_vol=bool((defg or {}).get("highVol")),
+                              signal_price=ss.get("signalPrice", P),
+                              exec_source=ss.get("execSource", "unknown"))
         return pos.get(sym)
 
     d = cur["dir"]
@@ -2112,6 +2290,12 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
     elif stall: reason = f"利润巡航评估：盈利停滞{SC_STALL_MIN}分钟，平仓保护利润"
     elif (1 if S > 0 else -1) == -d and abs(S) >= 0.6: reason = "超短线信号反转"
     if reason:
+        last["signalPriceAtExit"] = ss.get("signalPrice", P)
+        last["execSource"] = ss.get("execSource", "unknown")
+        if reason == "触发止损":
+            # 保留止损触发价与真实执行价的偏差；exitPrice仍是P，绝不伪为止损价。
+            last["stopSignalPrice"] = cur["stop"]
+            last["stopExecGapPct"] = round((P/cur["stop"]-1)*100, 8) if cur["stop"] else None
         pnl = close_trade(cur, last, P, reason)
         pos[sym] = None
         events.append(f"🏁 {sym} 超短线平仓 @ ${P:,.1f}（{reason}，{pnl*100:+.2f}%）")
@@ -2136,7 +2320,7 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
         cur["tp2Done"] = True; cur["sizePct"] = cur["sizePct"]/2; cur["stop"] = cur["tp1"]
         last["status"] = "止盈2再减半"
         events.append(f"💰 {sym} 超短线止盈2再减半 @ ${P:,.1f}，止损上移至止盈1")
-    if not cur["addDone"] and hit_dn(cur["add"]):
+    if SC_REAL_ADD_ON and not cur["addDone"] and hit_dn(cur["add"]):
         cur["addDone"] = True
         new_size = cur["sizePct"]+cur["addPct"]
         cur["entry"] = (cur["entry"]*cur["sizePct"] + P*cur["addPct"])/new_size
@@ -2299,11 +2483,13 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             sc_gate = scalp_regime_gate(k, DYNC)
             dyn_sc = (DYNC.get(k, {}).get("sc") or {}).get("score") if DYNC else None
             ssig = compute_scalp(bn[k], dyn_sc)
+            scalp_execution_log(state, k, ssig)
             sc_before = signal_zone(state, "SC", k)
             sc_event_start = len(events)
             trade_engine_scalp(k, ssig, state, gate, sc_gate, DEFG.get(k), events)
             capture_discord_signal(state, sc_before, "超短线", "SC", k, ssig["ssig"], ssig["price"],
                                    events[sc_event_start:], discord_signals)
+            addshadow_update(k, ssig, state, DEFG.get(k), events)   # 真实不补仓 vs ALWAYS vs CONDITIONAL
             mshadow_update(k, bn[k].get("k5", []), state, events)
             lockshadow_update(k, bn[k].get("k5", []), state, events)   # 双底线锁盈影子（2026-11-01）
             pbshadow_update(k, bn[k].get("k5", []), state, events)   # 回调影子持仓推进（2026-10-12）

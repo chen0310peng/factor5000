@@ -5,8 +5,9 @@
 不改生产池、不参与排序或转正。原生 5m/15m 候选统一在 5m 下一可成交
 开盘执行；15m 因子只有在该 15m K 线收盘后才可用。
 
-收益口径：首手标准化为 1，补仓为 0.7；gross/fee/net 均为首手的百分比，
-不复利。所有成交腿保守按 taker 收费，另报每腿 2/5bp 滑点压力。
+收益口径：首手标准化为 1；真实补仓开启时补仓为 0.7，P0 暂停后为 0。
+gross/fee/net 均为首手的百分比，不复利。所有成交腿保守按 taker 收费，
+另报每腿 2/5bp 滑点压力。历史研究结果不会因本开关变化而被改写。
 """
 import argparse
 import hashlib
@@ -34,7 +35,7 @@ DEFAULT_JSON = os.path.join(DATA_DIR, "evolution", "scalp_shadow_summary.json")
 ENTRY_TH = 1.2
 REVERSAL_TH = 0.6
 FIRST_SIZE = 1.0
-ADD_SIZE = 0.7
+ADD_SIZE = 0.7 if production.SC_REAL_ADD_ON else 0.0
 INITIAL_STOP_ATR = 1.5
 ADD_ATR = 1.0
 TP_ATR = (1.0, 2.0, 3.0)
@@ -49,7 +50,7 @@ FEE_RT = production.SC_FEE_RT
 
 # 生产函数任何变化都必须重新审查影子，不允许悄悄漂移。
 PRODUCTION_HASHES = {
-    "trade_engine_scalp": "613aa5b9170cfecb7ed0f595b97e35b76e5f9c1c5ad7124754749c247f144108",
+    "trade_engine_scalp": "975ac51c015062baaec4aa56ff623e1c4412051c6f091fb25838ffbac71bac27",
     "close_trade": "d93a2fe84352a75a830d99580f84b9bbaea05b4b6a11ea4543a3beb43fc671f9",
 }
 
@@ -59,6 +60,7 @@ def production_contract():
         "entry_threshold": ENTRY_TH,
         "reversal_threshold": REVERSAL_TH,
         "first_size": FIRST_SIZE,
+        "real_add_enabled": production.SC_REAL_ADD_ON,
         "add_size": ADD_SIZE,
         "initial_stop_atr": INITIAL_STOP_ATR,
         "add_atr": ADD_ATR,
@@ -246,7 +248,7 @@ def simulate(signals, bars, direction, start=0, end=None):
             _fill(pos, px, pos["size"] * 0.5, "tp2")
             pos["tp2_done"] = True
             pos["stop"] = pos["tp1"]
-        if not pos["add_done"] and (l <= pos["add"] if d > 0 else h >= pos["add"]):
+        if pos["add_size"] > 0 and not pos["add_done"] and (l <= pos["add"] if d > 0 else h >= pos["add"]):
             px = _gap_or_level(o, pos["add"], d, adverse=True)
             new_size = pos["size"] + pos["add_size"]
             pos["entry"] = (pos["entry"] * pos["size"] + px * pos["add_size"]) / new_size

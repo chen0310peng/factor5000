@@ -38,6 +38,10 @@ for _output in (FACTOR_OUTPUT, FACTOR_IC_OUTPUT, FACTOR_SUMMARY_OUTPUT):
     _parent = os.path.dirname(_output)
     if _parent: os.makedirs(_parent, exist_ok=True)
 
+def dedupe_same_category(rows):
+    """同类别同ID仅保留最后一次专项评估；跨类别复用不属于重复。"""
+    return list({(r["id"], r["cat"]): r for r in rows}.values())
+
 def get(base, path, params, retries=3):
     for i in range(retries):
         try:
@@ -755,6 +759,14 @@ def main():
         if r: sc_results.append(r)
     print(f"超短线动态池: {len(sc_results)}", flush=True)
     results.extend(sc_results)
+
+    # 原生超短因子会在通用循环和超短专项循环各评估一次。
+    # 同一类别同一ID只保留后者（匹配超短持仓周期的专项结果），避免重复加权；
+    # 不同类别复用同一ID不受影响。
+    before_dedup = len(results)
+    results = dedupe_same_category(results)
+    if before_dedup != len(results):
+        print(f"同类别因子ID去重: {before_dedup} → {len(results)}", flush=True)
 
     pd.DataFrame([{k: v for k, v in r.items() if k != "src"} for r in results]).to_csv(
         FACTOR_IC_OUTPUT, index=False, encoding="utf-8-sig")
