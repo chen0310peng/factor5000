@@ -71,6 +71,7 @@ def embed(title, color, generated_at, description=None, fields=None):
 def signal_embed(item, generated_at):
     sym = item["symbol"]
     direction = item.get("direction", "?")
+    levels = item.get("levels") or {}
     color = GREEN if direction == "多" else RED
     return embed(
         f"📡 {sym} 新{direction}信号 · {item.get('mode', '策略')}",
@@ -79,7 +80,11 @@ def signal_embed(item, generated_at):
         fields=[
             ("方向", "做多" if direction == "多" else "做空", True),
             ("信号强度", score(item.get("score")), True),
-            ("参考价格", price(item.get("price")), True),
+            ("开仓位置（参考）", price(levels.get("entry", item.get("price"))), True),
+            ("初始止损", price(levels.get("stop")), True),
+            ("止盈 1", price(levels.get("tp1")), True),
+            ("止盈 2", price(levels.get("tp2")), True),
+            ("止盈 3", price(levels.get("tp3")), True),
             ("本轮处理", text(item.get("outcome"), "本轮未产生开仓事件"), False),
         ],
     )

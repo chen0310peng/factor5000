@@ -2355,7 +2355,27 @@ DISCORD_SIGNAL_PREFIXES = ("🧭", "🔒", "🚧", "🚫", "🕐", "📉", "🧯
 def signal_zone(state, mode, sym):
     return (state.get("arm") or {}).get(f"{mode}:{sym}_z")
 
-def capture_discord_signal(state, before_zone, mode, code, sym, score, price, related_events, output):
+def discord_signal_levels(P, d, A, snap=None):
+    """DC 新信号卡片的初始参考位；公式与对应模式的真实开仓分支保持一致。"""
+    try:
+        P, A = float(P), float(A)
+        if A <= 0: return None
+    except (TypeError, ValueError):
+        return None
+    stop0, tps = P-d*1.5*A, None
+    if snap is not None:
+        if STRUCT_ON:
+            s_stop, _, _ = structural_stop(P, d, A, snap)
+            if s_stop is not None and not STRUCT_SHADOW: stop0 = s_stop
+        if STRUCT_TP_ALIGN:
+            tps, _ = align_tp(P, d, A, snap)
+            if STRUCT_SHADOW: tps = None
+    if tps is None: tps = [P+d*1.0*A, P+d*2.0*A, P+d*3.0*A]
+    return {"entry": P, "stop": stop0, "tp1": tps[0], "tp2": tps[1], "tp3": tps[2]}
+
+
+def capture_discord_signal(state, before_zone, mode, code, sym, score, price, related_events, output,
+                           atr=None, snap=None):
     """只在进入多/空信号区时记录一条，避免每 5 分钟重复推送同一信号。"""
     after_zone = signal_zone(state, code, sym)
     changed = after_zone in ("LONG", "SHORT") and after_zone != before_zone
@@ -2367,10 +2387,12 @@ def capture_discord_signal(state, before_zone, mode, code, sym, score, price, re
         direction = "多" if zone == "LONG" else "空"
     else:
         direction = "多" if (f"{mode}多" in fallback or "开多" in fallback) else "空"
+    d = 1 if direction == "多" else -1
     meaningful = [e for e in related_events if not e.startswith("🔮")]
     output.append({
         "kind": "signal", "symbol": sym, "mode": mode, "direction": direction,
         "score": round(float(score), 4), "price": float(price),
+        "levels": discord_signal_levels(price, d, atr, snap),
         "outcome": meaningful[-1] if meaningful else "信号已出现，本轮未产生开仓事件",
         "text": fallback or "",
     })
@@ -2453,7 +2475,7 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             sw_event_start = len(events)
             trade_engine(k, sig, state, gate, DYNC, events, snap=snap4, h4=bn[k].get("h4"))
             capture_discord_signal(state, sw_before, "波段", "SW", k, sig["finalPos"], sig["price"],
-                                   events[sw_event_start:], discord_signals)
+                                   events[sw_event_start:], discord_signals, atr=sig["atr"], snap=snap4)
             sw_real_id = (state["trades"][-1].get("id")
                           if len(state.get("trades", [])) > sw_trade_n else None)
             sw_trend_shadow(k, bn[k].get("h4"), sig, state, events,
@@ -2471,7 +2493,7 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             id_event_start = len(events)
             trade_engine_intra(k, isig, state, gate, igate, events, snap=snap1)
             capture_discord_signal(state, id_before, "日内", "ID", k, isig["sig"], isig["price"],
-                                   events[id_event_start:], discord_signals)
+                                   events[id_event_start:], discord_signals, atr=isig["atr4"], snap=snap1)
             idalt_update(k, bn[k].get("k1h"), state, events)   # 日内离场影子（止盈1.4R+巡航对照）
             idtshadow_update(k, bn[k].get("h4"), state, events)
             print(f"{k} 日内: sig={isig['sig']:+.2f} 持仓={'有' if state['positions_intra'].get(k) else '无'}"
@@ -2488,7 +2510,7 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             sc_event_start = len(events)
             trade_engine_scalp(k, ssig, state, gate, sc_gate, DEFG.get(k), events)
             capture_discord_signal(state, sc_before, "超短线", "SC", k, ssig["ssig"], ssig["price"],
-                                   events[sc_event_start:], discord_signals)
+                                   events[sc_event_start:], discord_signals, atr=ssig["atr5"])
             addshadow_update(k, ssig, state, DEFG.get(k), events)   # 真实不补仓 vs ALWAYS vs CONDITIONAL
             mshadow_update(k, bn[k].get("k5", []), state, events)
             lockshadow_update(k, bn[k].get("k5", []), state, events)   # 双底线锁盈影子（2026-11-01）

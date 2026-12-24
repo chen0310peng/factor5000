@@ -31,10 +31,19 @@ class DiscordDeliveryTests(unittest.TestCase):
         payload = {"generated_at": "2026-12-21 20:30:00", "signals": [{
             "symbol": "BTC", "mode": "波段", "direction": "空", "score": -0.12,
             "price": 45041.7, "outcome": "信号已出现，本轮未产生开仓事件",
+            "levels": {"entry": 45041.7, "stop": 45191.7,
+                       "tp1": 44941.7, "tp2": 44841.7, "tp3": 44741.7},
         }], "events": []}
         deliveries = dn.build_deliveries(payload, sample_state())
         self.assertEqual([route for route, _ in deliveries], ["BTC"])
-        self.assertIn("新空信号", deliveries[0][1]["title"])
+        card = deliveries[0][1]
+        self.assertIn("新空信号", card["title"])
+        fields = {field["name"]: field["value"] for field in card["fields"]}
+        self.assertEqual(fields["开仓位置（参考）"], "$45,041.70")
+        self.assertEqual(fields["初始止损"], "$45,191.70")
+        self.assertEqual(fields["止盈 1"], "$44,941.70")
+        self.assertEqual(fields["止盈 2"], "$44,841.70")
+        self.assertEqual(fields["止盈 3"], "$44,741.70")
 
     def test_open_routes_to_orders_and_risk_with_levels(self):
         raw = "🔥超短线开空 BTC 第一手8.7% @ $45,576.6｜补仓位 $45,665.4 再补6.1%｜限时60分钟"
@@ -73,10 +82,24 @@ class DiscordDeliveryTests(unittest.TestCase):
     def test_signal_capture_deduplicates_persistent_zone(self):
         state = {"arm": {"SW:BTC_z": "LONG"}}
         output = []
-        capture_discord_signal(state, "FLAT", "波段", "SW", "BTC", 0.12, 45000, [], output)
+        capture_discord_signal(state, "FLAT", "波段", "SW", "BTC", 0.12, 45000, [], output, atr=100)
         self.assertEqual(len(output), 1)
-        capture_discord_signal(state, "LONG", "波段", "SW", "BTC", 0.13, 45010, [], output)
+        self.assertEqual(output[0]["levels"], {
+            "entry": 45000.0, "stop": 44850.0, "tp1": 45100.0, "tp2": 45200.0, "tp3": 45300.0,
+        })
+        capture_discord_signal(state, "LONG", "波段", "SW", "BTC", 0.13, 45010, [], output, atr=100)
         self.assertEqual(len(output), 1)
+
+    def test_signal_levels_use_structural_take_profits(self):
+        state = {"arm": {"ID:BTC_z": "SHORT"}}
+        output = []
+        snap = {"resists": [], "supports": [(44880, "OB"), (44800, "FVG")]}
+        capture_discord_signal(state, "FLAT", "日内", "ID", "BTC", -1.0, 45000, [], output,
+                               atr=100, snap=snap)
+        self.assertEqual(output[0]["levels"]["stop"], 45150)
+        self.assertEqual(output[0]["levels"]["tp1"], 44890)
+        self.assertEqual(output[0]["levels"]["tp2"], 44810)
+        self.assertEqual(output[0]["levels"]["tp3"], 44700)
 
     def test_missing_secret_is_explicit(self):
         with patch.dict(os.environ, {}, clear=True):
