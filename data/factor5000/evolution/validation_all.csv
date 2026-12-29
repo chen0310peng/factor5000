@@ -1,2 +1,2 @@
 ﻿id,cat,name,formula,tf,per_day,dir,icF,icR,icV,agree,okx,okx_ok,sharpe,win,pnl,hit,lift,sharpeV,winV,pnlV,hitV,liftV,testIC,testSharpe,testPnl,testWin,testHit,testLift,validation_folds,embargo_bars,test_report_only,conf,w
-EV-20261211-009,波段,进化_相对强弱效率_12_48_1d,"R=ROC(ratio,12); OUT=SMA(R,48)/(STD(ratio,48)+0.000001)",1d,1,1,,0.0605,0.0605,1.0,✓6段/+0.071,True,3.23,0.558,0.214,,,3.2342,0.5579,0.214002,,,0.0997,0.7429,0.150587,0.505,,,3,1,True,high,0.0605
+EV-20261207-008,波段,进化_相对强弱效率_48_48_1h,"R=ROC(ratio,48); OUT=SMA(R,48)/(STD(ratio,48)+0.000001)",1h,24,-1,,-0.203,-0.203,1.0,✓6段/-0.202,True,1.91,0.506,0.0471,,,1.9117,0.5063,0.047134,,,-0.0191,3.064,0.301698,0.5112,,,3,24,True,high,0.203
