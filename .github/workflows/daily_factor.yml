@@ -25,6 +25,11 @@ jobs:
       - name: install deps
         run: pip install pandas numpy requests
 
+      - name: verify no-lookahead simulation and shadow cleanup
+        run: |
+          python test_trade_sim_no_lookahead.py
+          python test_mshadow_cleanup.py
+
       - name: run backtest
         run: python dynamic_factor_select.py --refresh
         timeout-minutes: 120   # 2026-09-21 超短线候选扩容（15m变体）后分析量约1.6倍

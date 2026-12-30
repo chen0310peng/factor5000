@@ -1773,8 +1773,25 @@ def _mshadow_finish(sh, a, exit_px, reason, ts, events):
 
 def mshadow_update(sym, k5, state, events):
     """每个引擎tick用5m K线推进挂单影子：成交检测→持仓管理（同根K线止损优先，保守口径）"""
-    if not SC_MAKER_SHADOW: return
     sh = state.setdefault("sc_mshadow", {"pending": [], "active": [], "done": []})
+    if not SC_MAKER_SHADOW:
+        # 停用后旧 active 不会再被 K 线推进。单独归档，禁止伪造平仓价/盈亏或写入 done；
+        # 只改影子研究状态，绝不触碰 trades 与三类真实持仓。
+        legacy = list(sh.get("active", []))
+        if not legacy: return
+        archived = sh.setdefault("archived", [])
+        for a in legacy:
+            rec = dict(a)
+            rec.update({
+                "archiveTs": now_ms(),
+                "archiveReason": "挂单影子已停用，历史未闭环记录不计算盈亏",
+                "researchInvalid": True,
+            })
+            archived.append(rec)
+        sh["active"] = []
+        sh["archived"] = archived[-400:]
+        events.append(f"🗄 挂单影子已归档 {len(legacy)} 条历史研究记录，不计盈亏、不影响真实持仓")
+        return
     now = now_ms()
     for p in list(sh["pending"]):
         if p["sym"] != sym: continue

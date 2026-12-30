@@ -275,10 +275,14 @@ def roll_z(fac, w):
         return ((s-m)/sd).values
 
 def trade_sim(fac, c, pd_, dir_):
-    """连续调仓回测（与合成器实际用法一致）：仓位 = dir×clip(z,-1,1)，万4换手费
+    """连续调仓回测：t收盘生成的仓位从t+1收益开始生效，并计万4换手费。
+
+    2026-12-27 修复同根K线前视：旧版直接用当根pos乘当根rets，会高估方向选择与
+    后40%样本外绩效。方向类因子的常规筛选与研究筛选现统一使用滞后仓位。
     → (年化夏普, 活跃bar胜率, 累计利润率, 活跃占比)"""
     z = roll_z(fac, 3*pd_ + 20)
-    pos = np.where(np.isfinite(z), dir_ * np.clip(z, -1, 1), 0.0)
+    signal_pos = np.where(np.isfinite(z), dir_ * np.clip(z, -1, 1), 0.0)
+    pos = np.concatenate([[0.0], signal_pos[:-1]])
     rets = np.concatenate([[0.0], c[1:]/c[:-1]-1])
     dpos = np.abs(np.diff(pos, prepend=0))
     strat = pos*rets - 0.0004*dpos
