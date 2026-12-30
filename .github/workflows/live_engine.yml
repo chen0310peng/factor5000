@@ -40,6 +40,11 @@ jobs:
       - name: install deps
         run: pip install pandas numpy requests
 
+      - name: verify net accounting before live loop
+        run: |
+          python test_trade_costs.py
+          python test_live_net_accounting.py
+
       - name: run live engine loop (60轮 × 5分钟)
         run: |
           git config user.name "github-actions[bot]"

@@ -26,6 +26,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dsl  # noqa: E402  复用云端因子公式函数库（HMA/RSI/ATR...）
+from trade_costs import (accrue_trade_funding, init_trade_costs, record_partial_exit,
+                         record_trade_leg, settle_trade_close)  # noqa: E402
 try:
     import structure as stmod   # noqa: E402  市场结构识别（OB订单块/FVG/摆动点）
 except Exception:
@@ -85,6 +87,7 @@ SC_STREAK_N, SC_STREAK_H = 3, 2    # 超短线：连续止损3次 → 暂停开�
 # 判定盈利停滞 → 直接平仓保护利润
 SC_STALL_ON   = True
 SC_FEE_RT     = 0.001   # 往返手续费约0.1%（按名义本金折算成价格涨跌比例）
+LIVE_SLIPPAGE_PCT = 0.02  # 真实模拟账本每成交腿计2bp估算滑点；单独列示，不冒充实际滑点
 SC_STALL_MIN  = 10      # 盈利停滞观察窗（分钟）
 SC_STALL_STEP = 0.2     # "明显利润"阈值：浮盈峰值需再涨0.2×ATR5才重置计时
 SC_HOLD_MIN   = 60      # 超短线限时（2026-09-28 用户定案改回60分钟：9-18~27二十五笔回测 60>45 约+0.8pp）
@@ -831,12 +834,11 @@ def norm_pos(cur):
     if cur.get("peakMfe") is None: cur["peakMfe"] = 0.0
     return cur
 
-def close_trade(cur, last, P, reason):
-    pnl = (P/cur["entry"]-1) if cur["dir"] > 0 else (1-P/cur["entry"])
-    last["status"] = "已平仓"; last["exitPrice"] = P; last["exitTime"] = bj_str()
-    last["pnl"] = pnl*100; last["reason"] = reason
-    last["realized"] = (last.get("realized") or 0) + cur["sizePct"]*pnl
-    return pnl
+def close_trade(cur, last, P, reason, fund=None, exit_ts=None):
+    """最终平仓统一净核算；pnl保留毛收益，netPnl/realized供报表使用。"""
+    return settle_trade_close(cur, last, P, reason, bj_str(), fund,
+                              exit_ts if exit_ts is not None else now_ms(),
+                              FEE_TAKER, LIVE_SLIPPAGE_PCT)
 
 def new_trade_id(trades):
     return (trades[-1]["id"]+1) if trades else 1
@@ -1026,7 +1028,7 @@ def sw_trend_shadow(sym, h4, sig, state, events, had_pos=False, real_id=None):
                       + (f'｜实盘#{real_id}' if real_id is not None else ""))
 
 # ===================== 波段引擎（移植 tradeEngine + 2026-09-06 新增保护规则） =====================
-def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
+def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None, fund=None):
     pos = state.setdefault("positions", {})
     trades = state.setdefault("trades", [])
     P, A, S = sig["price"], sig["atr"], sig["S"]
@@ -1094,6 +1096,7 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
                            "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                            "status": "持仓中", "exitPrice": None, "exitTime": None,
                            "pnl": None, "reason": "", "mode": "波段", "realized": 0})
+            init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
             events.append(f'🆕 开{"多" if d > 0 else "空"} {sym} 第一手 {first_pct:.1f}% @ ${P:,.1f}'
                           f'｜补仓位 ${cur["add"]:,.1f} 再补 {cur["addPct"]:.1f}%'
                           f'｜止损 ${cur["stop"]:,.1f}｜止盈 {cur["tp1"]:,.0f}/{cur["tp2"]:,.0f}/{cur["tp3"]:,.0f}'
@@ -1112,7 +1115,7 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
     if last is None:
         pos[sym] = None; return None
     if cur["sizePct"] <= 0.05:   # 僵尸单自愈
-        close_trade(cur, last, P, "仓位异常自愈平仓")
+        close_trade(cur, last, P, "仓位异常自愈平仓", fund=fund)
         pos[sym] = None
         events.append(f"🩹 {sym} 检测到仓位≈0 的僵尸持仓，已市价平仓 @ ${P:,.1f}，波段开仓已解除阻塞")
         return None
@@ -1122,11 +1125,11 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
     cur["peakMfe"] = max(cur.get("peakMfe", 0.0), mfe)
 
     if hit(cur["stop"]):
-        pnl = close_trade(cur, last, P, "触发止损"); pos[sym] = None
-        events.append(f"🛑 {sym} 止损 @ ${P:,.1f}（{pnl*100:+.2f}%）")
+        pnl = close_trade(cur, last, P, "触发止损", fund=fund); pos[sym] = None
+        events.append(f"🛑 {sym} 止损 @ ${P:,.1f}（{last['netPnl']:+.2f}%）")
     elif hit_up(cur["tp3"]):
-        pnl = close_trade(cur, last, P, "止盈3清仓"); pos[sym] = None
-        events.append(f"💰 {sym} 止盈3清仓 @ ${P:,.1f}（{pnl*100:+.2f}%）")
+        pnl = close_trade(cur, last, P, "止盈3清仓", fund=fund); pos[sym] = None
+        events.append(f"💰 {sym} 止盈3清仓 @ ${P:,.1f}（{last['netPnl']:+.2f}%）")
     else:
         # ★ 阶梯锁利 + 结构跟随（2026-09-21 阶段1）：止损只向盈利方向移动
         if LADDER_LOCK_ON or STRUCT_TRAIL_ON:
@@ -1163,10 +1166,11 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
                                   f"{mfe*100:+.2f}%（阈值{gb*100:.0f}%），本应平仓落袋 @ ${P:,.1f}")
             else:
                 pnl = close_trade(cur, last, P,
-                                  f"浮盈回撤保护（峰值{cur['peakMfe']*100:+.2f}%→{mfe*100:+.2f}%，阈值{gb*100:.0f}%）")
+                                  f"浮盈回撤保护（峰值{cur['peakMfe']*100:+.2f}%→{mfe*100:+.2f}%，阈值{gb*100:.0f}%）",
+                                  fund=fund)
                 pos[sym] = None
                 events.append(f"🛡 {sym} 浮盈回撤保护平仓 @ ${P:,.1f}：浮盈峰值 {cur['peakMfe']*100:+.2f}% "
-                              f"回吐至 {mfe*100:+.2f}%（{pnl*100:+.2f}%）——不再让利润坐过山车")
+                              f"回吐至 {mfe*100:+.2f}%（净{last['netPnl']:+.2f}%）——不再让利润坐过山车")
                 return None
         # ★ 新增②：波段时间止损——≥5天未达止盈1，止损上移成本（日内早有，波段补上）
         hold_days = (now_ms()-cur["entryTs"])/86400000
@@ -1176,25 +1180,31 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
             events.append(f"⏰ {sym} 波段持仓 {hold_days:.1f} 天未达止盈1，止损上移至成本 ${cur['entry']:,.1f}")
         # ★ 新增③：波段最长持有——≥15天市价强平，杜绝无限期僵尸持仓
         if hold_days >= SW_MAX_HOLD_DAYS:
-            pnl = close_trade(cur, last, P, f"波段超时强平（≥{SW_MAX_HOLD_DAYS}天）")
+            pnl = close_trade(cur, last, P, f"波段超时强平（≥{SW_MAX_HOLD_DAYS}天）", fund=fund)
             pos[sym] = None
-            events.append(f"⏰ {sym} 波段持仓 {hold_days:.1f} 天到达上限，市价平仓 @ ${P:,.1f}（{pnl*100:+.2f}%）")
+            events.append(f"⏰ {sym} 波段持仓 {hold_days:.1f} 天到达上限，市价平仓 @ ${P:,.1f}（{last['netPnl']:+.2f}%）")
             return None
         if not cur["tp1Done"] and hit_up(cur["tp1"]):
-            last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/3)*mfe
+            closed_size = cur["sizePct"]/3
+            record_partial_exit(cur, last, "止盈1", P, closed_size, mfe, fund, now_ms(),
+                                FEE_TAKER, LIVE_SLIPPAGE_PCT)
             cur["tp1Done"] = True; cur["sizePct"] = cur["sizePct"]*2/3
             if (cur["entry"]-cur["stop"])*d > 0: cur["stop"] = cur["entry"]   # 单调上移：不覆盖阶梯/结构的更优止损
             last["status"] = "止盈1减1/3"; last["tp1Hit"] = bj_str()
-            events.append(f"💰 {sym} 止盈1平1/3 @ ${P:,.1f}，止损已移至成本")
+            events.append(f"💰 {sym} 止盈1平1/3 @ ${P:,.1f}，止损已移至成本｜累计净权益 {last['realized']:+.3f}%")
         if cur["tp1Done"] and not cur["tp2Done"] and hit_up(cur["tp2"]):
-            last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/2)*mfe
+            closed_size = cur["sizePct"]/2
+            record_partial_exit(cur, last, "止盈2", P, closed_size, mfe, fund, now_ms(),
+                                FEE_TAKER, LIVE_SLIPPAGE_PCT)
             cur["tp2Done"] = True; cur["sizePct"] = cur["sizePct"]/2
             if (cur["tp1"]-cur["stop"])*d > 0: cur["stop"] = cur["tp1"]       # 单调上移
             last["status"] = "止盈2再减半"; last["tp2Hit"] = bj_str()
-            events.append(f"💰 {sym} 止盈2再减半 @ ${P:,.1f}，止损上移至止盈1 ${cur['tp1']:,.1f}")
+            events.append(f"💰 {sym} 止盈2再减半 @ ${P:,.1f}，止损上移至止盈1 ${cur['tp1']:,.1f}｜累计净权益 {last['realized']:+.3f}%")
         if not cur["addDone"] and hit(cur["add"]):
             cur["addDone"] = True
+            accrue_trade_funding(cur, last, fund, now_ms())
             add_pct = cur["addPct"]; new_size = cur["sizePct"]+add_pct
+            record_trade_leg(last, "补仓", add_pct, P, FEE_TAKER, LIVE_SLIPPAGE_PCT)
             cur["entry"] = (cur["entry"]*cur["sizePct"] + P*add_pct)/new_size
             cur["sizePct"] = new_size
             last["sizePct"] = round(new_size, 1); last["entry"] = cur["entry"]
@@ -1202,12 +1212,12 @@ def trade_engine(sym, sig, state, gate, DYNC, events, snap=None, h4=None):
             events.append(f"➕ {sym} 补仓 {add_pct:.1f}% @ ${P:,.1f}，均价 ${cur['entry']:,.1f}")
         reverse = (d > 0 and S <= -1) or (d < 0 and S >= 1)
         if pos.get(sym) and reverse:
-            pnl = close_trade(cur, last, P, "信号强反转"); pos[sym] = None
-            events.append(f"🔄 {sym} 信号反转平仓 @ ${P:,.1f}（{pnl*100:+.2f}%）")
+            pnl = close_trade(cur, last, P, "信号强反转", fund=fund); pos[sym] = None
+            events.append(f"🔄 {sym} 信号反转平仓 @ ${P:,.1f}（{last['netPnl']:+.2f}%）")
     return pos.get(sym)
 
 # ===================== 日内引擎（移植 tradeEngineIntra） =====================
-def trade_engine_intra(sym, isig, state, gate, intra_gate, events, snap=None):
+def trade_engine_intra(sym, isig, state, gate, intra_gate, events, snap=None, fund=None):
     pos = state.setdefault("positions_intra", {})
     trades = state.setdefault("trades", [])
     P, A, S = isig["price"], isig["atr4"], isig["sig"]
@@ -1272,6 +1282,7 @@ def trade_engine_intra(sym, isig, state, gate, intra_gate, events, snap=None):
                            "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                            "status": "持仓中", "exitPrice": None, "exitTime": None,
                            "pnl": None, "reason": "", "mode": "日内", "realized": 0})
+            init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
             events.append(f'⚡日内开{"多" if d > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                           f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%'
                           f'｜止损 ${cur["stop"]:,.1f}｜止盈 {cur["tp1"]:,.0f}/{cur["tp2"]:,.0f}/{cur["tp3"]:,.0f}'
@@ -1300,8 +1311,8 @@ def trade_engine_intra(sym, isig, state, gate, intra_gate, events, snap=None):
         opp_key[sym] = opp_n
         if opp and hold_h >= 4 and opp_n >= 3: reason = "日内信号反转（持续强反转确认）"
     if reason:
-        pnl = close_trade(cur, last, P, reason); pos[sym] = None
-        events.append(f"🏁 {sym} 日内平仓 @ ${P:,.1f}（{reason}，{pnl*100:+.2f}%）")
+        pnl = close_trade(cur, last, P, reason, fund=fund); pos[sym] = None
+        events.append(f"🏁 {sym} 日内平仓 @ ${P:,.1f}（{reason}，{last['netPnl']:+.2f}%）")
         if "反转" in reason:
             state.setdefault("intra_flip_cd", {})[sym] = now_ms()+45*60000
             state.setdefault("intra_opp", {})[sym] = 0
@@ -1351,34 +1362,42 @@ def trade_engine_intra(sym, isig, state, gate, intra_gate, events, snap=None):
                                   f"{mfe*100:+.2f}%（阈值{gb*100:.0f}%），本应平仓落袋 @ ${P:,.1f}")
             else:
                 pnl = close_trade(cur, last, P,
-                                  f"日内浮盈回撤保护（峰值{cur['peakMfe']*100:+.2f}%→{mfe*100:+.2f}%）")
+                                  f"日内浮盈回撤保护（峰值{cur['peakMfe']*100:+.2f}%→{mfe*100:+.2f}%）",
+                                  fund=fund)
                 pos[sym] = None
-                events.append(f"🛡 {sym} 日内浮盈回撤保护平仓 @ ${P:,.1f}（{pnl*100:+.2f}%）")
+                events.append(f"🛡 {sym} 日内浮盈回撤保护平仓 @ ${P:,.1f}（净{last['netPnl']:+.2f}%）")
                 return None
         if (hold_h >= 12 and not cur["tp1Done"]
                 and ((d > 0 and cur["stop"] < cur["entry"]) or (d < 0 and cur["stop"] > cur["entry"]))):
             cur["stop"] = cur["entry"]
             events.append(f"⏰ {sym} 日内持仓 {hold_h:.1f}h 未达止盈1，止损上移至成本 ${cur['entry']:,.1f}")
         if not cur["tp1Done"] and hit_up(cur["tp1"]):
-            last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/3)*mfe
+            closed_size = cur["sizePct"]/3
+            record_partial_exit(cur, last, "止盈1", P, closed_size, mfe, fund, now_ms(),
+                                FEE_TAKER, LIVE_SLIPPAGE_PCT)
             cur["tp1Done"] = True; cur["sizePct"] = cur["sizePct"]*2/3
             if (cur["entry"]-cur["stop"])*d > 0: cur["stop"] = cur["entry"]   # 单调上移
             last["status"] = "止盈1减1/3"
-            events.append(f"💰 {sym} 日内止盈1平1/3 @ ${P:,.1f}，止损移至成本")
+            events.append(f"💰 {sym} 日内止盈1平1/3 @ ${P:,.1f}，止损移至成本｜累计净权益 {last['realized']:+.3f}%")
         if cur["tp1Done"] and not cur["tp2Done"] and hit_up(cur["tp2"]):
-            last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/2)*mfe
+            closed_size = cur["sizePct"]/2
+            record_partial_exit(cur, last, "止盈2", P, closed_size, mfe, fund, now_ms(),
+                                FEE_TAKER, LIVE_SLIPPAGE_PCT)
             cur["tp2Done"] = True; cur["sizePct"] = cur["sizePct"]/2
             if (cur["tp1"]-cur["stop"])*d > 0: cur["stop"] = cur["tp1"]       # 单调上移
             last["status"] = "止盈2再减半"
-            events.append(f"💰 {sym} 日内止盈2再减半 @ ${P:,.1f}，止损上移至止盈1")
+            events.append(f"💰 {sym} 日内止盈2再减半 @ ${P:,.1f}，止损上移至止盈1｜累计净权益 {last['realized']:+.3f}%")
         if not cur["addDone"] and hit(cur["add"]):
             cur["addDone"] = True
-            new_size = cur["sizePct"]+cur["addPct"]
-            cur["entry"] = (cur["entry"]*cur["sizePct"] + P*cur["addPct"])/new_size
+            accrue_trade_funding(cur, last, fund, now_ms())
+            add_pct = cur["addPct"]
+            new_size = cur["sizePct"]+add_pct
+            record_trade_leg(last, "补仓", add_pct, P, FEE_TAKER, LIVE_SLIPPAGE_PCT)
+            cur["entry"] = (cur["entry"]*cur["sizePct"] + P*add_pct)/new_size
             cur["sizePct"] = new_size
             last["sizePct"] = round(new_size, 1); last["entry"] = cur["entry"]
             last["added"] = bj_str() + f" @ ${P:,.1f}"
-            events.append(f"➕ {sym} 日内补仓 {cur['addPct']:.1f}% @ ${P:,.1f}，均价 ${cur['entry']:,.1f}")
+            events.append(f"➕ {sym} 日内补仓 {add_pct:.1f}% @ ${P:,.1f}，均价 ${cur['entry']:,.1f}")
     return pos.get(sym)
 
 # ===================== 超短线引擎（2026-09-18 移植自网页 computeScalp/tradeEngineScalp，云端5分钟巡航） =====================
@@ -2072,7 +2091,7 @@ def idtshadow_update(sym, h4, state, events):
         if b["t"] - a["entryTs"] >= 12*3600000 and not a["tp1Done"] and (a["entry"]-a["stop"])*d > 0:
             a["stop"] = a["entry"]
 
-def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
+def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events, fund=None):
     """超短首手10%；真实补仓由SC_REAL_ADD_ON控制（当前暂停），止损1.5×ATR5、三档止盈、60分钟限时与利润巡航。"""
     pos = state.setdefault("positions_scalp", {})
     trades = state.setdefault("trades", [])
@@ -2136,6 +2155,7 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                    "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                                    "status": "持仓中", "exitPrice": None, "exitTime": None,
                                    "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2)})
+                    init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
                     events.append(f'🔁超短线·反向开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                                   f'｜逆势信号被拦+强趋势{ss["tStr"]:+.1f}×ATR｜半仓｜限时{SC_HOLD_MIN}分钟'
                                   + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
@@ -2169,6 +2189,7 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                        "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                                        "status": "持仓中", "exitPrice": None, "exitTime": None,
                                        "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2), "src": "REV2"})
+                        init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
                         events.append(f'🔁超短线·顺势补位开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                                       f'｜逆势信号被拦+中趋势{ss["tStr"]:+.1f}×ATR｜¼仓试单｜限时{SC_HOLD_MIN}分钟'
                                       + ('｜🛡高波动态减半' if gate["sizeMult"] < 1 else ''))
@@ -2223,6 +2244,7 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                                "status": "持仓中", "exitPrice": None, "exitTime": None,
                                "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2)})
+                init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
                 events.append(f'🔥超短线开{"多" if dir0 > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                               + (f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%' if SC_REAL_ADD_ON
                                  else f'｜真实补仓暂停｜补位仅影子 ${cur["add"]:,.1f}')
@@ -2269,6 +2291,7 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                                    "stop": cur["stop"], "tp1": cur["tp1"], "tp2": cur["tp2"], "tp3": cur["tp3"],
                                    "status": "持仓中", "exitPrice": None, "exitTime": None,
                                    "pnl": None, "reason": "", "mode": "超短线", "realized": 0, "sig": round(S, 2)})
+                    init_trade_costs(cur, trades[-1], FEE_TAKER, LIVE_SLIPPAGE_PCT)
                     events.append(f'🌊超短线·顺势回调开{"多" if td > 0 else "空"} {sym} 第一手{f_size:.1f}% @ ${P:,.1f}'
                                   + f'｜{note}'
                                   + (f'｜补仓位 ${cur["add"]:,.1f} 再补{a_size:.1f}%' if SC_REAL_ADD_ON
@@ -2313,9 +2336,9 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
             # 保留止损触发价与真实执行价的偏差；exitPrice仍是P，绝不伪为止损价。
             last["stopSignalPrice"] = cur["stop"]
             last["stopExecGapPct"] = round((P/cur["stop"]-1)*100, 8) if cur["stop"] else None
-        pnl = close_trade(cur, last, P, reason)
+        pnl = close_trade(cur, last, P, reason, fund=fund)
         pos[sym] = None
-        events.append(f"🏁 {sym} 超短线平仓 @ ${P:,.1f}（{reason}，{pnl*100:+.2f}%）")
+        events.append(f"🏁 {sym} 超短线平仓 @ ${P:,.1f}（{reason}，{last['netPnl']:+.2f}%）")
         if reason == "触发止损":   # 记录本方向止损时间（止损后2h内同方向再开仓需信号≥SC_REENTRY_TH）
             state.setdefault("sc_last_stop", {})[f"{sym}|{d}"] = now_ms()
             consec = 0
@@ -2328,23 +2351,30 @@ def trade_engine_scalp(sym, ss, state, gate, sc_gate, defg, events):
                 events.append(f"⏸ {sym} 超短线连续{consec}次止损，暂停开新仓60分钟，震荡市不反复挨刀")
         return None
     if not cur["tp1Done"] and hit_up(cur["tp1"]):   # 止盈1落袋1/2，止损移到成本+0.1%费用缓冲
-        last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/2)*((P/cur["entry"]-1) if d > 0 else (1-P/cur["entry"]))
+        closed_size = cur["sizePct"]/2
+        record_partial_exit(cur, last, "止盈1", P, closed_size, mfe, fund, now_ms(),
+                            FEE_TAKER, LIVE_SLIPPAGE_PCT)
         cur["tp1Done"] = True; cur["sizePct"] = cur["sizePct"]/2; cur["stop"] = cur["entry"]*(1+d*0.001)
         last["status"] = "止盈1减1/2"
-        events.append(f'💰 {sym} 超短线止盈1平1/2 @ ${P:,.1f}，止损移至成本+费用 ${cur["stop"]:,.1f}（已锁定微盈）')
+        events.append(f'💰 {sym} 超短线止盈1平1/2 @ ${P:,.1f}，止损移至成本+费用 ${cur["stop"]:,.1f}（已锁定微盈）｜累计净权益 {last["realized"]:+.3f}%')
     if cur["tp1Done"] and not cur["tp2Done"] and hit_up(cur["tp2"]):
-        last["realized"] = (last.get("realized") or 0) + (cur["sizePct"]/2)*((P/cur["entry"]-1) if d > 0 else (1-P/cur["entry"]))
+        closed_size = cur["sizePct"]/2
+        record_partial_exit(cur, last, "止盈2", P, closed_size, mfe, fund, now_ms(),
+                            FEE_TAKER, LIVE_SLIPPAGE_PCT)
         cur["tp2Done"] = True; cur["sizePct"] = cur["sizePct"]/2; cur["stop"] = cur["tp1"]
         last["status"] = "止盈2再减半"
-        events.append(f"💰 {sym} 超短线止盈2再减半 @ ${P:,.1f}，止损上移至止盈1")
+        events.append(f"💰 {sym} 超短线止盈2再减半 @ ${P:,.1f}，止损上移至止盈1｜累计净权益 {last['realized']:+.3f}%")
     if SC_REAL_ADD_ON and not cur["addDone"] and hit_dn(cur["add"]):
         cur["addDone"] = True
-        new_size = cur["sizePct"]+cur["addPct"]
-        cur["entry"] = (cur["entry"]*cur["sizePct"] + P*cur["addPct"])/new_size
+        accrue_trade_funding(cur, last, fund, now_ms())
+        add_pct = cur["addPct"]
+        new_size = cur["sizePct"]+add_pct
+        record_trade_leg(last, "补仓", add_pct, P, FEE_TAKER, LIVE_SLIPPAGE_PCT)
+        cur["entry"] = (cur["entry"]*cur["sizePct"] + P*add_pct)/new_size
         cur["sizePct"] = new_size
         last["sizePct"] = round(new_size, 1); last["entry"] = cur["entry"]
         last["added"] = bj_str() + f" @ ${P:,.1f}"
-        events.append(f"➕ {sym} 超短线补仓 {cur['addPct']:.1f}% @ ${P:,.1f}，均价 ${cur['entry']:,.1f}")
+        events.append(f"➕ {sym} 超短线补仓 {add_pct:.1f}% @ ${P:,.1f}，均价 ${cur['entry']:,.1f}")
     return pos.get(sym)
 
 # ===================== 状态读写与主流程 =====================
@@ -2490,7 +2520,8 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             sw_trade_n = len(state.get("trades", []))
             sw_before = signal_zone(state, "SW", k)
             sw_event_start = len(events)
-            trade_engine(k, sig, state, gate, DYNC, events, snap=snap4, h4=bn[k].get("h4"))
+            trade_engine(k, sig, state, gate, DYNC, events, snap=snap4, h4=bn[k].get("h4"),
+                         fund=bn[k].get("fund"))
             capture_discord_signal(state, sw_before, "波段", "SW", k, sig["finalPos"], sig["price"],
                                    events[sw_event_start:], discord_signals, atr=sig["atr"], snap=snap4)
             sw_real_id = (state["trades"][-1].get("id")
@@ -2508,7 +2539,8 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             snap1 = struct_snap(bn[k].get("k1h"), isig["price"])
             id_before = signal_zone(state, "ID", k)
             id_event_start = len(events)
-            trade_engine_intra(k, isig, state, gate, igate, events, snap=snap1)
+            trade_engine_intra(k, isig, state, gate, igate, events, snap=snap1,
+                               fund=bn[k].get("fund"))
             capture_discord_signal(state, id_before, "日内", "ID", k, isig["sig"], isig["price"],
                                    events[id_event_start:], discord_signals, atr=isig["atr4"], snap=snap1)
             idalt_update(k, bn[k].get("k1h"), state, events)   # 日内离场影子（止盈1.4R+巡航对照）
@@ -2525,7 +2557,8 @@ def run(state_path=STATE_PATH, select_path=SELECT_PATH):
             scalp_execution_log(state, k, ssig)
             sc_before = signal_zone(state, "SC", k)
             sc_event_start = len(events)
-            trade_engine_scalp(k, ssig, state, gate, sc_gate, DEFG.get(k), events)
+            trade_engine_scalp(k, ssig, state, gate, sc_gate, DEFG.get(k), events,
+                               fund=bn[k].get("fund"))
             capture_discord_signal(state, sc_before, "超短线", "SC", k, ssig["ssig"], ssig["price"],
                                    events[sc_event_start:], discord_signals, atr=ssig["atr5"])
             addshadow_update(k, ssig, state, DEFG.get(k), events)   # 真实不补仓 vs ALWAYS vs CONDITIONAL

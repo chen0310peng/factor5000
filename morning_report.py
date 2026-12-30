@@ -56,8 +56,8 @@ def trades_24h(state, now):
         closed = xt and xt >= since
         if not (opened or closed): continue
         d = t.get("dir", "?")
-        pnl = t.get("pnl")
-        pnl_s = f'{pnl:+.2f}%' if pnl is not None else "持仓中"
+        pnl = t.get("netPnl", t.get("pnl"))
+        pnl_s = f'{pnl:+.2f}%净' if pnl is not None and t.get("netPnl") is not None else (f'{pnl:+.2f}%' if pnl is not None else "持仓中")
         rows.append((et or xt, f'''
 <tr style="font-size:12.5px;">
   <td style="padding:5px 8px;color:{GRAY};">{short_t(t.get("entryTime"))}</td>

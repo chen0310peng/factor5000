@@ -49,9 +49,10 @@ STALL_STEP = production.SC_STALL_STEP
 FEE_RT = production.SC_FEE_RT
 
 # 生产函数任何变化都必须重新审查影子，不允许悄悄漂移。
+# 2026-12-30 复核：仅新增手续费/资金费/滑点台账与净盈亏展示，入场和离场触发规则未变。
 PRODUCTION_HASHES = {
-    "trade_engine_scalp": "975ac51c015062baaec4aa56ff623e1c4412051c6f091fb25838ffbac71bac27",
-    "close_trade": "d93a2fe84352a75a830d99580f84b9bbaea05b4b6a11ea4543a3beb43fc671f9",
+    "trade_engine_scalp": "3fc86e95170f41f0cba7a6c18ab555a1367fcccef004d29653ce2c5bc940095d",
+    "close_trade": "e706864fc85f37c3a4fc55815d79f197d52ed4f5e8af70cca4d428059afb556c",
 }
 
 

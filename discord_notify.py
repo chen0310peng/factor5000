@@ -154,12 +154,18 @@ def order_embed(raw, state, generated_at):
             ("本笔补仓", f"{item['size']:.1f}%" if item.get("size") is not None else "—", True),
             ("当前止损", price(pos.get("stop")), True),
         ])
-    pnl = item.get("pnl", trade.get("pnl"))
+    pnl = item.get("pnl") if item.get("pnl") is not None else trade.get("netPnl", trade.get("pnl"))
     color = GREEN if isinstance(pnl, (int, float)) and pnl >= 0 else RED if pnl is not None else GRAY
+    gross = trade.get("grossPnl")
+    net_r = trade.get("netRealized", trade.get("realized"))
     return embed(f"📋 策略订单更新 · {sym} · {mode}", color, generated_at, raw, [
         ("开仓价", price(trade.get("entry")), True),
         ("平仓/事件价", price(item.get("price", trade.get("exitPrice"))), True),
-        ("价格盈亏", f"{pnl:+.2f}%" if isinstance(pnl, (int, float)) else "—", True),
+        ("净盈亏（平仓腿）", f"{pnl:+.2f}%" if isinstance(pnl, (int, float)) else "—", True),
+        ("毛盈亏", f"{gross:+.2f}%" if isinstance(gross, (int, float)) else "—", True),
+        ("费/滑点/资金费", (f"-{trade.get('feePct', 0):.2f}% / -{trade.get('slippagePct', 0):.2f}% / "
+                              f"{trade.get('fundingPnlPct', 0):+.3f}%") if gross is not None else "—", True),
+        ("全单净权益", f"{net_r:+.3f}%" if isinstance(net_r, (int, float)) else "—", True),
         ("原因", text(item.get("reason"), trade.get("reason", "见事件原文")), False),
     ])
 

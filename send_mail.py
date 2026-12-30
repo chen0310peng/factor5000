@@ -124,8 +124,9 @@ def ledger_stats(trades):
     # 并对齐本地页面口径：排除自愈平仓僵尸单、旧记录无 realized 时回退 pnl×sizePct/100
     closed = [t for t in trades if t.get("pnl") is not None and t.get("reason") != "仓位异常自愈平仓"]
     if not closed: return None
-    wins = sum(1 for t in closed if t["pnl"] > 0)
+    wins = sum(1 for t in closed if t.get("netPnl", t["pnl"]) > 0)
     def _r(t):
+        if t.get("netRealized") is not None: return t["netRealized"]
         if t.get("realized") is not None: return t["realized"]
         try: return float(t.get("sizePct") or 0) * t["pnl"] / 100
         except (TypeError, ValueError): return 0.0
@@ -179,15 +180,24 @@ def render(items, state):
             cards.append(card(f'➕ {it["mode"]}补仓 · {it["sym"]}', GOLD, kv_table(rows)))
         elif k == "close":
             t = find_trade(trades, it["sym"], it.get("mode"), closed_only=True)
-            entry = t.get("entry") if t else None
+            t = t or {}
+            entry = t.get("entry")
             hold = hold_str(t.get("entryTime"), t.get("exitTime")) if t else "—"
-            d = t.get("dir", "?") if t else "?"
-            pnl = it["pnl"]
+            d = t.get("dir", "?")
+            pnl = it["pnl"] if it.get("pnl") is not None else t.get("netPnl", t.get("pnl"))
+            net_r = t.get("netRealized", t.get("realized"))
             rows = [("方向", d, dir_color(d)),
                     ("开仓价 → 平仓价", f'{fmt(entry)} → {fmt(it["price"])}', "#e6f1ff"),
-                    ("盈亏", f'{pnl:+.2f}%' if pnl is not None else "—", pct_color(pnl or 0)),
+                    ("净盈亏（平仓腿）", f'{pnl:+.2f}%' if pnl is not None else "—", pct_color(pnl or 0)),
+                    ("全单净权益", f'{net_r:+.3f}%' if isinstance(net_r, (int, float)) else "—", pct_color(net_r or 0)),
                     ("持仓时长", hold, GRAY)]
-            note = f'<div style="font-size:12px;color:{GRAY};margin-top:4px;">{it.get("note","")}</div>' if it.get("note") else ""
+            cost_text = ""
+            if t.get("grossPnl") is not None:
+                cost_text = (f'平仓腿毛收益 {t["grossPnl"]:+.2f}%｜手续费 -{t.get("feePct", 0):.2f}%'
+                             f'｜估算滑点 -{t.get("slippagePct", 0):.2f}%'
+                             f'｜资金费 {t.get("fundingPnlPct", 0):+.3f}%')
+            note_text = "｜".join(x for x in (it.get("note", ""), cost_text) if x)
+            note = f'<div style="font-size:12px;color:{GRAY};margin-top:4px;">{note_text}</div>' if note_text else ""
             cards.append(card(f'{it["icon"]} {it["reason"]} · {it["sym"]}', pct_color(pnl or 0), kv_table(rows) + note))
         elif k == "tp":
             pos = (state.get(POS_KEY[it["mode"]]) or {}).get(it["sym"]) or {}

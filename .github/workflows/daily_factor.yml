@@ -25,9 +25,11 @@ jobs:
       - name: install deps
         run: pip install pandas numpy requests
 
-      - name: verify no-lookahead simulation and shadow cleanup
+      - name: verify no-lookahead simulation, net accounting and shadow cleanup
         run: |
           python test_trade_sim_no_lookahead.py
+          python test_trade_costs.py
+          python test_live_net_accounting.py
           python test_mshadow_cleanup.py
 
       - name: run backtest
